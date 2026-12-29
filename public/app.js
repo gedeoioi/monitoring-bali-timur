@@ -47,20 +47,22 @@ function tanggalId(iso) {
   const bulan = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
   return `${d} ${bulan[m]} ${y}`;
 }
-function freshChips(f) {
-  if (!f) return '';
+// Hanya satu snapshot aktif yang tersimpan (snapshot lama otomatis diganti
+// saat upload), jadi periode cukup ditampilkan sebagai informasi biasa,
+// bukan pemilih. Label diambil dari respons API yang sudah ada.
+function periodeInfo(snap) {
+  const label = snap?.label || state.snapshots[0]?.label || '';
+  return label ? `<p class="periode-info">Periode: <b>${esc(label)}</b></p>` : '';
+}
+function freshChips(f, snap) {
+  if (!f) return periodeInfo(snap);
+  const label = snap === undefined ? (state.snapshots[0]?.label || '') : (snap?.label || '');
   return `<div class="fresh">
+    ${label ? `<span class="chip">Periode: <b>${esc(label)}</b></span>` : ''}
     <span class="chip">ST: ${esc(tanggalId(f.st))}</span>
     <span class="chip">Trx Digipos: ${esc(tanggalId(f.trx_digipos))}</span>
     <span class="chip">Omzet: ${esc(tanggalId(f.omzet))}</span>
   </div>`;
-}
-function snapshotPicker() {
-  if (state.snapshots.length < 2) return '';
-  return `<label class="f" style="max-width:280px;margin-bottom:10px">Periode snapshot
-    <select id="snapshot-picker">
-      ${state.snapshots.map((s) => `<option value="${s.id}" ${String(s.id) === String(state.snapshotId) ? 'selected' : ''}>${esc(s.label)} (${esc(s.periode)})</option>`).join('')}
-    </select></label>`;
 }
 
 const MENUS = [
@@ -75,6 +77,15 @@ function visibleMenus() {
     return true;
   });
 }
+// Tombol tema ikon saja: matahari saat tema terang, bulan saat tema gelap,
+// supaya keadaan aktif terbaca dari ikonnya. Label aksesibilitas menyebut
+// ganti tema dan tema yang sedang aktif.
+const IKON_TEMA = `<svg class="ikon-matahari" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="ikon-bulan" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>`;
+function tombolTema(id, kelas) {
+  const gelap = document.documentElement.dataset.theme === 'dark';
+  const label = `Ganti tema, sekarang ${gelap ? 'gelap' : 'terang'}`;
+  return `<button type="button" class="tema-btn${kelas ? ' ' + kelas : ''}" id="${id}" aria-label="${label}" title="${label}">${IKON_TEMA}</button>`;
+}
 function renderShell(inner) {
   const menus = visibleMenus();
   const navBtn = ([key, label]) => `<button type="button" data-view="${key}" ${state.view === key ? 'aria-current="page"' : ''}>${label}</button>`;
@@ -83,14 +94,14 @@ function renderShell(inner) {
       <div class="brand"><h1>Monitoring Bali Timur</h1><p>${esc(state.user.name)} · ${esc(ROLE_LABEL[state.user.role])}</p></div>
       ${menus.map(navBtn).join('')}
       <div class="spacer"></div>
-      <button type="button" id="tema-btn">Tema terang/gelap</button>
+      ${tombolTema('tema-btn')}
       <button type="button" id="keluar-btn">Keluar</button>
     </aside>
     <main class="main">
       <div class="topbar">
         <div class="brand"><h1>Monitoring Bali Timur</h1><p>${esc(state.user.name)} · ${esc(ROLE_LABEL[state.user.role])}</p></div>
         <div class="top-actions">
-          <button type="button" class="icon-btn" id="tema-btn-2">Tema</button>
+          ${tombolTema('tema-btn-2', 'icon-btn')}
           <button type="button" class="icon-btn" id="keluar-btn-2">Keluar</button>
         </div>
       </div>
@@ -107,13 +118,15 @@ function renderShell(inner) {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
     document.documentElement.dataset.theme = next;
     try { localStorage.setItem('monitoring-tema', next); } catch (e) {}
+    const label = `Ganti tema, sekarang ${next === 'dark' ? 'gelap' : 'terang'}`;
+    ['tema-btn', 'tema-btn-2'].forEach((id) => {
+      const b = document.getElementById(id);
+      if (b) { b.setAttribute('aria-label', label); b.title = label; }
+    });
   };
   ['tema-btn', 'tema-btn-2'].forEach((id) => document.getElementById(id)?.addEventListener('click', tema));
   const keluar = async () => { await api('/api/logout', { method: 'POST' }).catch(() => {}); state.user = null; render(); };
   ['keluar-btn', 'keluar-btn-2'].forEach((id) => document.getElementById(id)?.addEventListener('click', keluar));
-  document.getElementById('snapshot-picker')?.addEventListener('change', (e) => {
-    state.snapshotId = e.target.value; state.gap.page = 1; render();
-  });
 }
 function renderAuth() {
   const setup = state.needsSetup;
@@ -147,7 +160,7 @@ function renderAuth() {
 async function muatSnapshots() {
   const data = await api('/api/snapshots');
   state.snapshots = data.snapshots;
-  if (!state.snapshotId && data.snapshots.length) state.snapshotId = String(data.snapshots[0].id);
+  state.snapshotId = data.snapshots.length ? String(data.snapshots[0].id) : '';
 }
 
 function kosongHtml() {
@@ -164,7 +177,7 @@ function bindKosong() {
 const adaData = () => state.snapshots.length > 0;
 
 async function viewBeranda() {
-  if (!adaData()) { renderShell(snapshotPicker() + kosongHtml()); bindKosong(); return; }
+  if (!adaData()) { renderShell(kosongHtml()); bindKosong(); return; }
   const d = await api('/api/dashboard?' + snapQ());
   const t = d.total;
   const baris = (label, nilai, detail = '') => `<div class="summary-row"><span>${esc(label)}</span><b>${nilai}</b>${detail ? `<span class="summary-detail">${detail}</span>` : ''}</div>`;
@@ -224,7 +237,7 @@ async function viewBeranda() {
   };
   const gambar = () => {
     const isiPanel = panel();
-    renderShell(`${snapshotPicker()}${freshChips(d.snapshot.freshness)}
+    renderShell(`${freshChips(d.snapshot.freshness, d.snapshot)}
     <div class="kpis">
       ${kpi('oa-sa', 'OA SA All', pct(t.ratio.sa), `${fmt(t.oaSa)} dari ${fmt(t.outlet)} outlet · gap ${fmt(t.gap.sa)}`, true)}
       ${kpi('oa-simpati', 'OA Simpati', pct(t.ratio.simpati), `${fmt(t.oaSimpati)} outlet · gap ${fmt(t.gap.simpati)}`)}
@@ -273,7 +286,7 @@ async function viewGap() {
   const d = await api('/api/gap?' + params);
   const csvParams = new URLSearchParams(params); csvParams.delete('page'); csvParams.delete('pageSize');
   const opt = (v, label, cur) => `<option value="${esc(v)}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(label)}</option>`;
-  renderShell(`${snapshotPicker()}<h2 class="page">Kejar Gap</h2>
+  renderShell(`${periodeInfo(d.snapshot)}<h2 class="page">Kejar Gap</h2>
     <p class="lead">${fmt(d.total)} outlet pada kategori ini. Potensi adalah tambahan manfee bila naik ke tier berikut.</p>
     <div class="tabs" role="group" aria-label="Kategori gap">
       ${d.kategoriList.map((k) => `<button type="button" data-kat="${esc(k.key)}" aria-pressed="${k.key === g.kategori}">${esc(k.label)} (${fmt(k.jumlah)})</button>`).join('')}
@@ -313,7 +326,7 @@ async function viewKabupaten() {
   if (!adaData()) { renderShell(kosongHtml()); bindKosong(); return; }
   const d = await api('/api/kabupaten-sf?' + snapQ());
   const baris = (x, nama) => `<tr><td>${esc(nama)}</td><td>${fmt(x.outlet)}</td><td>${pct(x.ratio.simpati)}</td><td>${fmt(x.gap.simpati)}</td><td>${pct(x.ratio.byu)}</td><td>${fmt(x.gap.byu)}</td><td>${fmt(x.sa)}</td><td>${fmt(x.vf)}</td><td>${rp(x.manfee.total)}</td></tr>`;
-  renderShell(`${snapshotPicker()}<h2 class="page">Kabupaten &amp; SF</h2>
+  renderShell(`${periodeInfo(d.snapshot)}<h2 class="page">Kabupaten &amp; SF</h2>
     <p class="lead">Klik kabupaten untuk melihat SF-nya, klik nama SF untuk membuka Kejar Gap miliknya.</p>
     ${d.kabupaten.map((k) => `<section class="card">
       <button type="button" class="rowline" data-kab="${esc(k.kab)}"><span><b>${esc(k.label)}</b><br><span class="muted">${fmt(k.outlet)} outlet · OA Simpati ${pct(k.ratio.simpati)} · gap ${fmt(k.gap.simpati)}</span></span><b>${rp(k.manfee.total)}</b></button>
@@ -342,7 +355,7 @@ async function viewHarian() {
   const maks = Math.max(1, ...d.tanggal.map((t) => d.totalBaliTimur.perHari[t]?.[m] || 0));
   const sel = (v) => v === null || v === undefined ? '–' : fmt(v[m]);
   const barisTabel = (nama, perHari, total, kelas) => `<tr class="${kelas || ''}"><td>${esc(nama)}</td>${d.tanggal.map((t) => `<td>${sel(perHari[t])}</td>`).join('')}<td>${fmt(total[m])}</td></tr>`;
-  renderShell(`${snapshotPicker()}<h2 class="page">Penjualan Harian</h2>
+  renderShell(`${periodeInfo(d.snapshot)}<h2 class="page">Penjualan Harian</h2>
     <p class="lead">Filter per kabupaten, baris per nama SF seperti sheet Penjualan Harian di Excel. Hari tanpa data tampil tanda –.</p>
     <div class="filters">
       <label class="f">Kabupaten<select id="d-kab">
@@ -382,7 +395,7 @@ async function viewManfee() {
     <tbody><tr><td>Outlet</td>${counts.map((c) => `<td>${fmt(c)}</td>`).join('')}</tr></tbody></table></div>`;
   const rateInput = (grup, key, label) => `<label class="f">${label}<input type="number" min="0" step="500" name="rate.${grup}.${key}" value="${esc(d.rates[grup][key])}" ${d.canEdit ? '' : 'disabled'}></label>`;
   const thInput = (key, label) => `<label class="f">${label}<input name="th.${key}" value="${esc(d.thresholds[key].join(', '))}" ${d.canEdit ? '' : 'disabled'}></label>`;
-  renderShell(`${snapshotPicker()}${freshChips(d.snapshot.freshness)}
+  renderShell(`${freshChips(d.snapshot.freshness, d.snapshot)}
     <h2 class="page">Manfee</h2>
     <div class="kpis">
       <div class="kpi hot"><div class="lab">Total termasuk omzet</div><div class="val">${rp(t.manfee.total)}</div><div class="sub">Periode ${esc(d.snapshot.label)}</div></div>
@@ -456,7 +469,7 @@ async function viewUpload() {
       <div id="upload-status" class="muted" role="status"></div>
     </section>
     ${p ? `<section class="card"><h2>Pratinjau validasi · periode ${esc(p.periode)}</h2>
-      ${freshChips(p.freshness)}
+      ${freshChips(p.freshness, null)}
       <div class="tablewrap"><table><tbody>
         <tr><td>Outlet PJP</td><td>${fmt(p.validasi.outlet_pjp)}</td></tr>
         <tr><td>Baris ST</td><td>${fmt(p.validasi.st_baris)}</td></tr>
@@ -478,7 +491,7 @@ async function viewUpload() {
     </section>` : ''}
     <section class="card"><h2>Snapshot aktif</h2>
       ${state.snapshots.length ? state.snapshots.slice(0, 1).map((s) => `<div class="rowline"><span><b>${esc(s.label)}</b> (${esc(s.periode)})<br><span class="muted">${esc(s.source)} · ${esc(s.createdAt)}</span></span>
-        <button type="button" class="btn" data-pilih-snapshot="${s.id}">Sedang aktif</button></div>`).join('')
+        <span class="badge">Sedang aktif</span></div>`).join('')
         : '<p class="empty">Belum ada snapshot. Upload file master pertama di atas.</p>'}
     </section>`);
   document.getElementById('upload-form')?.addEventListener('submit', async (e) => {
@@ -513,9 +526,6 @@ async function viewUpload() {
       state.view = 'beranda'; render();
     } catch (err) { state.error = err.message; render(); }
   });
-  $app.querySelectorAll('[data-pilih-snapshot]').forEach((b) => b.addEventListener('click', () => {
-    state.snapshotId = b.dataset.pilihSnapshot; state.view = 'beranda'; render();
-  }));
 }
 
 async function viewPengguna() {
@@ -651,7 +661,7 @@ function bootGagal(pesan) {
     state.user = data.user;
     if (state.user && Array.isArray(data.snapshots)) {
       state.snapshots = data.snapshots;
-      if (!state.snapshotId && data.snapshots.length) state.snapshotId = String(data.snapshots[0].id);
+      state.snapshotId = data.snapshots.length ? String(data.snapshots[0].id) : '';
     } else if (state.user) {
       await muatSnapshots();
     }
