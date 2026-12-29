@@ -10,13 +10,12 @@ menonaktifkan akun. Role lain: Admin (operasional, upload, atur rate,
 tanpa akses pembuatan akun), SF (hanya data outlet miliknya), dan Viewer
 (lihat saja).
 
-Database mulai **kosong** dan tidak ada data awal di paket ini. Setelah
-Admin Utama dibuat, upload file master monitoring (.xlsx, format 11 sheet)
-di menu **Upload & Riwayat**, periksa pratinjau validasinya, lalu simpan
-sebagai snapshot. Setelah itu semua menu terisi. Upload berikutnya yang
-disimpan otomatis menggantikan snapshot lama, jadi hanya satu snapshot
-aktif yang tersimpan; pratinjau yang belum disimpan tidak menghapus apa
-pun, dan akun, rate/threshold, serta backup tidak ikut terhapus.
+Database mulai **kosong**, tidak ada data awal di paket ini. Setelah akun
+Admin Utama dibuat, upload file master (.xlsx, 11 sheet) lewat menu
+**Upload & Riwayat**, periksa pratinjaunya, lalu simpan. Upload
+berikutnya yang disimpan akan mengganti snapshot lama, jadi yang
+tersimpan hanya satu snapshot aktif. Pratinjau yang belum disimpan tidak
+menghapus apa pun. Akun, rate/threshold, dan backup tidak ikut terhapus.
 
 ## Menjalankan
 

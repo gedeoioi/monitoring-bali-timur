@@ -1,4 +1,4 @@
-// Monitoring Bali Timur — server mandiri untuk AzzuraPanel (STB/Raspberry Pi)
+// Monitoring Bali Timur: server mandiri untuk AzzuraPanel (STB/Raspberry Pi)
 // dan VPS biasa. Jalan di Bun (bun:sqlite) dan Node.js 22+ (node:sqlite).
 // Express + xlsx + SQLite bawaan runtime. Tanpa build step.
 'use strict';
@@ -9,7 +9,7 @@ const express = require('express');
 const XLSX = require('xlsx');
 
 const IS_BUN = typeof Bun !== 'undefined';
-const VERSION = '1.0.8';
+const VERSION = '1.0.9';
 function openDatabase(file) {
   if (IS_BUN) {
     const { Database } = require('bun:sqlite');
@@ -354,7 +354,7 @@ function requireRole(...roles) {
     const user = currentUser(req);
     if (!user) return err(res, 401, 'Silakan masuk lagi.');
     const allowed = roles.includes(user.role) || (user.role === 'superadmin' && roles.includes('admin'));
-    if (roles.length && !allowed) return err(res, 403, 'Akun Anda tidak punya akses ke menu ini.');
+    if (roles.length && !allowed) return err(res, 403, 'Akun ini tidak bisa membuka menu tersebut.');
     req.user = user;
     next();
   };
@@ -398,7 +398,7 @@ app.post('/api/login', (req, res) => {
   const password = String(req.body?.password || '');
   const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
   if (!user || !user.active) return err(res, 401, 'Username atau password salah.');
-  if (user.locked_until > nowMs()) return err(res, 429, 'Terlalu banyak percobaan gagal. Coba lagi beberapa menit lagi.');
+  if (user.locked_until > nowMs()) return err(res, 429, 'Terlalu banyak percobaan gagal. Tunggu beberapa menit, lalu coba lagi.');
   const okPass = crypto.timingSafeEqual(Buffer.from(hashPassword(password, user.salt)), Buffer.from(user.pass_hash));
   if (!okPass) {
     const failed = user.failed_attempts + 1;
@@ -816,7 +816,7 @@ function parseMaster(buffer, namaFile) {
   const catatan = [
     'Kolom Cashless DB OUTLET menjumlah SA dua kali, website memakai SA+VF',
   ];
-  if (karangAsem) catatan.push(`Nama kabupaten KARANG ASEM (${karangAsem} outlet) dinormalisasi menjadi KARANGASEM`);
+  if (karangAsem) catatan.push(`Nama kabupaten KARANG ASEM (${karangAsem} outlet) diubah jadi KARANGASEM`);
   if (rateKosong) catatan.push('Sebagian rate manfee di sheet Manfee kosong, periksa lagi di menu Manfee setelah simpan');
   const serialBerulang = [...serialCount.values()].filter((v) => v > 1);
   const data = {
@@ -855,7 +855,7 @@ app.post('/api/upload/preview', requireRole('admin'), (req, res) => {
       const pengaturan = settingsOf(aktif.data);
       data.rates = pengaturan.rates;
       data.thresholds = pengaturan.thresholds;
-      data.validasi.catatan.push('Rate dan threshold dari snapshot aktif dipertahankan; akun dan backup tidak berubah.');
+      data.validasi.catatan.push('Rate dan threshold yang sekarang tetap dipakai. Akun dan backup tidak berubah.');
     }
     const previewId = crypto.randomBytes(16).toString('hex');
     pendingUploads.set(previewId, { data, at: nowMs() });

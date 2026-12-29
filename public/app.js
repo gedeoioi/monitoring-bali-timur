@@ -183,7 +183,7 @@ function renderAuth() {
   $app.innerHTML = `<div class="auth"><div class="auth-card">
     <div class="brand">
     ${brandMark()}<div><h1>Monitoring Bali Timur</h1>
-    <p>${setup ? 'Buat akun Admin Utama pertama untuk mulai.' : 'Masuk untuk melihat monitoring.'}</p></div></div>
+    <p>${setup ? 'Buat akun Admin Utama pertama.' : 'Masuk untuk melihat data monitoring.'}</p></div></div>
     ${state.error ? `<div class="error" role="alert">${esc(state.error)}</div>` : ''}
     <form id="auth-form">
       ${setup ? '<label class="f">Nama<input name="name" autocomplete="name" required></label>' : ''}
@@ -216,9 +216,9 @@ async function muatSnapshots() {
 
 function kosongHtml() {
   return `<div class="card"><h2>Belum ada data monitoring</h2>
-    <p class="muted">Database masih kosong. ${isAdmin()
-      ? 'Upload file master monitoring (.xlsx, format 11 sheet) di menu <b>Upload &amp; Riwayat</b>, periksa pratinjau validasinya, lalu simpan sebagai snapshot. Setelah itu semua menu terisi.'
-      : 'Minta Admin mengupload file master monitoring di menu Upload &amp; Riwayat.'}</p>
+    <p class="muted">Belum ada snapshot tersimpan. ${isAdmin()
+      ? 'Upload file master (.xlsx, 11 sheet) lewat menu <b>Upload &amp; Riwayat</b>, periksa pratinjaunya, lalu simpan.'
+      : 'Minta Admin mengupload file master lewat menu Upload &amp; Riwayat.'}</p>
     ${isAdmin() ? '<button type="button" class="btn primary" id="ke-upload">Ke Upload &amp; Riwayat</button>' : ''}
   </div>`;
 }
@@ -310,7 +310,7 @@ async function viewBeranda() {
           <div class="bar ${barTone(k.ratio.simpati)}"><i style="width:${clampPct(k.ratio.simpati)}%"></i></div>
           <p class="muted" style="margin:-8px 0 12px">Gap ${fmt(k.gap.simpati)} dari ${fmt(k.outlet)} outlet</p>`).join('') || '<p class="empty">Tidak ada data.</p>'}
       </section>
-      <section class="card"><h2>Daftar aksi terbesar</h2>
+      <section class="card"><h2>Gap terbesar</h2>
         ${d.aksi.map((a) => `<button type="button" class="rowline" data-aksi="${esc(a.kategori)}"><span class="action-name">${ikon('gap')}${esc(a.label)}</span><b class="action-count">${fmt(a.jumlah)} outlet</b>${ikon('arrow')}</button>`).join('')}
       </section>
     </div>`);
@@ -439,7 +439,7 @@ async function viewHarian() {
   const sel = (v) => v === null || v === undefined ? '–' : fmt(v[m]);
   const barisTabel = (nama, perHari, total, kelas) => `<tr class="${kelas || ''}"><td>${esc(nama)}</td>${d.tanggal.map((t) => `<td class="${perHari[t] == null ? 'no-data' : Number(perHari[t][m]) === 0 ? 'zero-data' : 'positive-data'}">${sel(perHari[t])}</td>`).join('')}<td>${fmt(total[m])}</td></tr>`;
   renderShell(`${periodeInfo(d.snapshot)}
-    <p class="lead">Filter per kabupaten, baris per nama SF seperti sheet Penjualan Harian di Excel. Hari tanpa data tampil tanda –.</p>
+    <p class="lead">Pilih kabupaten untuk melihat penjualan tiap SF, sama seperti sheet Penjualan Harian di Excel. Tanda – berarti belum ada data.</p>
     <div class="filters">
       <label class="f">Kabupaten<select id="d-kab">
         <option value="" ${!d.kab ? 'selected' : ''}>Bali Timur (semua)</option>
@@ -499,7 +499,7 @@ async function viewManfee() {
       ${tierBaris('Omzet', d.tierLabels.omzet, t.tierOmzet)}
     </section>
     <section class="card"><h2>Rate &amp; threshold periode ini</h2>
-      <p class="muted">Diubah Admin dan dipertahankan saat snapshot diganti upload berikutnya. Angka manfee langsung dihitung ulang.</p>
+      <p class="muted">Admin bisa mengubah rate dan threshold ini. Nilainya tetap dipakai saat snapshot diganti, dan manfee langsung dihitung ulang.</p>
       <form id="settings-form">
         <h3>Rate perdana</h3><div class="rate-grid">
           ${rateInput('perdana_high', 'ge5', 'Tier >=5')}${rateInput('perdana_high', 'ge11', 'Tier >=11')}${rateInput('perdana_high', 'ge21', 'Tier >=21')}${rateInput('perdana_high', 'ge40', 'Tier >=40')}
@@ -529,7 +529,7 @@ async function viewManfee() {
       <div class="composition"><div class="donut" style="--segments:${sum ? segments : 'var(--surface2) 0% 100%'}" role="img" aria-label="Komposisi Manfee"><div><small>Total</small><b>${rp(t.manfee.total)}</b></div></div>
       <div class="composition-legend">${komponen.map(([label,v],i)=>`<div class="composition-row"><span class="swatch" style="background:${palette[i]}"></span><span>${label}</span><b>${rp(v)}</b><small>${sum ? (v/sum*100).toLocaleString('id-ID',{maximumFractionDigits:1}) : 0}%</small></div>`).join('')}</div></div>
     </section>
-    <section class="card"><h2>Kontribusi Manfee per kabupaten</h2><div class="county-manfee">${d.perKab.map(k=>`<div><div class="barlab"><b>${esc(k.label)}</b><b>${rp(k.manfee.total)}</b></div><div class="stack-track"><div class="stack-bar" style="width:${Math.max(0,Math.min(100,k.manfee.total/Math.max(1,...d.perKab.map(x=>x.manfee.total))*100))}%">${['perdana','voucher','aktif','omzet'].map((key,i)=>`<i title="${key}: ${rp(k.manfee[key])}" style="width:${k.manfee.total?Math.max(0,k.manfee[key]/k.manfee.total*100):0}%;background:${palette[i]}"></i>`).join('')}</div></div></div>`).join('')}</div></section>
+    <section class="card"><h2>Perbandingan manfee per kabupaten</h2><div class="county-manfee">${d.perKab.map(k=>`<div><div class="barlab"><b>${esc(k.label)}</b><b>${rp(k.manfee.total)}</b></div><div class="stack-track"><div class="stack-bar" style="width:${Math.max(0,Math.min(100,k.manfee.total/Math.max(1,...d.perKab.map(x=>x.manfee.total))*100))}%">${['perdana','voucher','aktif','omzet'].map((key,i)=>`<i title="${key}: ${rp(k.manfee[key])}" style="width:${k.manfee.total?Math.max(0,k.manfee[key]/k.manfee.total*100):0}%;background:${palette[i]}"></i>`).join('')}</div></div></div>`).join('')}</div></section>
     <section class="card"><h2>Per kabupaten</h2>
       <p class="muted">Klik kabupaten untuk menampilkan kabupaten itu saja. Klik Bali Timur untuk menampilkan semua lagi.</p>
       <div class="tablewrap"><table>
@@ -568,7 +568,7 @@ async function viewManfee() {
 async function viewUpload() {
   const p = state.uploadPreview;
   renderShell(`
-    <p class="lead">Upload file master monitoring .xlsx format 11 sheet yang sama. Pratinjau validasi tampil dulu dan tidak menghapus apa pun. Setelah kamu menekan simpan, snapshot baru menggantikan snapshot lama secara otomatis, jadi hanya satu snapshot aktif yang tersimpan. Akun, rate/threshold, dan backup tidak ikut terhapus.</p>
+    <p class="lead">Upload file master .xlsx dengan format 11 sheet yang sama. Pratinjau tampil dulu dan tidak menghapus apa pun. Begitu disimpan, snapshot baru mengganti snapshot lama, jadi yang tersimpan hanya satu snapshot aktif. Akun, rate/threshold, dan backup tidak ikut terhapus.</p>
     <section class="card"><h2>Upload file master</h2>
       <form id="upload-form">
         <label class="dropzone" id="dropzone">${ikon('upload')}<strong>Pilih atau seret file Excel</strong><span>File master monitoring (.xlsx) · 11 sheet</span><input type="file" id="upload-file" accept=".xlsx" required><span id="file-name" role="status"></span></label>
@@ -648,7 +648,7 @@ async function viewPengguna() {
     api('/api/backups').catch(() => ({ backups: [], retentionDays: 14, enabled: true })),
   ]);
   renderShell(`
-    <p class="lead">Hanya Admin Utama yang bisa membuka menu ini dan membuat atau mengubah akun. Admin biasa, SF, dan Viewer tidak punya akses pembuatan akun.</p>
+    <p class="lead">Menu ini hanya untuk Admin Utama. Admin biasa, SF, dan Viewer tidak bisa membuat akun.</p>
     <div class="tabs" role="group" aria-label="Pengaturan pengguna">${[['accounts','Akun pengguna'],['backups','Backup database'],['security','Keamanan']].map(([id,label])=>`<button class="btn" type="button" data-user-tab="${id}" aria-pressed="${userTab === id}">${label}</button>`).join('')}</div>
     <section class="card" data-user-section="accounts" ${userTab!=='accounts'?'hidden':''}><h2>Buat akun</h2>
       <form id="user-form">
@@ -680,7 +680,7 @@ async function viewPengguna() {
         </span></div>`).join('')}
     </section>
     <section class="card" data-user-section="backups" ${userTab!=='backups'?'hidden':''}><h2>Backup database harian</h2>
-      <p class="muted">Otomatis sekali sehari ke data/backup, disimpan ${fmt(b.retentionDays)} hari. File backup berisi seluruh data, simpan di tempat aman.</p>
+      <p class="muted">Backup dibuat otomatis tiap hari dan disimpan ${fmt(b.retentionDays)} hari. Isinya seluruh data, jadi simpan file-nya di tempat aman.</p>
       <p><button type="button" class="btn primary" id="backup-now">Buat backup sekarang</button></p>
       ${(b.backups || []).map((x) => `<div class="rowline"><span>${esc(x.name)}<br><span class="muted">${fmt(Math.round(x.size / 1024))} KB</span></span>
         <a class="btn" href="${BASE}api/backups/${encodeURIComponent(x.name)}/download">Unduh</a></div>`).join('') || '<p class="empty">Belum ada backup.</p>'}

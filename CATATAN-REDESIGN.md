@@ -1,4 +1,4 @@
-# Corporate Red & Slate — pembaruan frontend (UI 1.0.7-ui.2)
+# Corporate Red & Slate: pembaruan frontend (UI 1.0.7-ui.2)
 
 ## Perubahan
 - Sidebar slate, ikon navigasi, profil role, tombol ringkas; satu tombol tema dan satu tombol keluar.
