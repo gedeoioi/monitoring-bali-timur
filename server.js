@@ -9,7 +9,7 @@ const express = require('express');
 const XLSX = require('xlsx');
 
 const IS_BUN = typeof Bun !== 'undefined';
-const VERSION = '1.0.1';
+const VERSION = '1.0.2';
 function openDatabase(file) {
   if (IS_BUN) {
     const { Database } = require('bun:sqlite');
@@ -661,7 +661,9 @@ function tanggalDariLabel(label) {
 }
 function tanggalSel(v) {
   if (v instanceof Date && !Number.isNaN(v.getTime())) {
-    return `${v.getUTCFullYear()}-${String(v.getUTCMonth() + 1).padStart(2, '0')}-${String(v.getUTCDate()).padStart(2, '0')}`;
+    // Komponen lokal, bukan UTC: Date dari sel Excel adalah tengah malam
+    // waktu lokal server, komponen UTC menggeser tanggal di zona UTC+.
+    return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
   }
   if (typeof v === 'number' && v > 20000 && v < 80000) {
     const d = XLSX.SSF.parse_date_code(v);
@@ -674,9 +676,12 @@ function tanggalSel(v) {
 function parseMaster(buffer, namaFile) {
   // Mode dense + tanpa style/formula/html: jauh lebih hemat memori dan
   // lebih cepat di STB, nilai sel yang dipakai identik dengan mode biasa.
+  // cellDates dimatikan: tanggal dibaca sebagai serial Excel lalu diurai
+  // XLSX.SSF.parse_date_code, jadi tidak tergantung zona waktu server
+  // (di WITA, Date tengah malam lokal terbaca hari sebelumnya di UTC).
   const wajib = ['DB OUTLET', 'DB ST', 'DB Trx Digipos', 'Omzet', 'Manfee'];
   const wb = XLSX.read(buffer, {
-    type: 'buffer', cellDates: true, dense: true, sheets: wajib,
+    type: 'buffer', cellDates: false, dense: true, sheets: wajib,
     cellStyles: false, cellFormula: false, cellHTML: false,
     cellNF: false, cellText: false, sheetStubs: false,
   });
