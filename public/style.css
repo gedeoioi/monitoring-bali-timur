@@ -436,3 +436,9 @@ button.kpi-btn:active,.sidebar button:active,.bottomnav button:active,.mobile-mo
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-delay:0ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
 }
+/* OTP email Admin */
+.check-row{display:flex;align-items:center;gap:9px;margin:12px 0;font-weight:600;cursor:pointer}
+.check-row input{width:18px;height:18px;accent-color:#dc2626;flex:none}
+.badge-warn{background:var(--red-soft,#3b1116);color:var(--red,#f87171)}
+#otp-form input{font-size:22px;letter-spacing:8px;text-align:center;font-weight:700}
+.btn:disabled{opacity:.55;cursor:not-allowed}

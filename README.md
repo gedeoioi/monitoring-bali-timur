@@ -60,6 +60,13 @@ tidak tereset saat kode diperbarui.
 - **Pengguna** (khusus Admin Utama): kelola akun dan role, reset
   password, backup database harian otomatis dengan rotasi 14 hari,
   buat backup sekarang, dan unduh backup.
+- **OTP email Brevo** (opsional, hanya Admin dan Admin Utama): setelah
+  password benar, kode 6 digit dikirim ke email akun dan berlaku
+  5 menit. SF dan Viewer tetap masuk dengan password saja. Pengaturan
+  kunci API Brevo ada di menu Pengguna, tab OTP Email. Bila OTP belum
+  aktif, Brevo belum lengkap, atau Admin belum punya email, login tetap
+  password saja. Jalan pulih pemilik: `OTP_DISABLED=1` di environment
+  variable panel, lalu restart.
 - Tema terang/gelap, PWA bisa dipasang di layar utama HP, tanpa memuat
   font atau library dari internet saat aplikasi dibuka.
 

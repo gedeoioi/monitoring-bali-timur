@@ -4,7 +4,7 @@ const state = {
   user: null, needsSetup: false, view: 'beranda', snapshotId: '',
   snapshots: [], gap: { kategori: 'simpati-belum-oa', kab: '', sf: '', hari: '', q: '', sort: 'potensi', page: 1 },
   daily: { kab: '', metrik: 'sa' }, kabTerbuka: '', kpiTerpilih: '', gapSfPerKab: [], manfeeKab: '',
-  uploadPreview: null, pesan: '', error: '',
+  uploadPreview: null, pesan: '', error: '', otp: null,
 };
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (n) => Number(n || 0).toLocaleString('id-ID');
@@ -201,34 +201,98 @@ function renderShell(inner) {
     });
   };
   ['tema-btn', 'tema-btn-2'].forEach((id) => document.getElementById(id)?.addEventListener('click', tema));
-  const keluar = async () => { await api('/api/logout', { method: 'POST' }).catch(() => {}); state.user = null; render(); };
+  const keluar = async () => { await api('/api/logout', { method: 'POST' }).catch(() => {}); state.user = null; state.otp = null; render(); };
   ['keluar-btn', 'keluar-btn-2'].forEach((id) => document.getElementById(id)?.addEventListener('click', keluar));
+}
+let otpTimer = null;
+function hentikanTimerOtp() {
+  if (otpTimer) { clearInterval(otpTimer); otpTimer = null; }
 }
 function renderAuth() {
   menuTerakhirAnimasi = '';
+  hentikanTimerOtp();
   const setup = state.needsSetup;
+  const otp = state.otp;
   $app.innerHTML = `<div class="auth"><div class="auth-card">
     <div class="brand">
     ${brandMark()}<div><h1>Monitoring Bali Timur</h1>
-    <p>${setup ? 'Buat akun Admin Utama pertama.' : 'Masuk untuk melihat data monitoring.'}</p></div></div>
+    <p>${setup ? 'Buat akun Admin Utama pertama.' : otp ? 'Masukkan kode yang dikirim ke email.' : 'Masuk untuk melihat data monitoring.'}</p></div></div>
     ${state.error ? `<div class="error" role="alert">${esc(state.error)}</div>` : ''}
+    ${state.pesan ? `<div class="notice" role="status">${esc(state.pesan)}</div>` : ''}
+    ${otp ? `
+    <p class="muted">Kode 6 digit dikirim ke <b>${esc(otp.emailMasked)}</b>. Kode berlaku 5 menit.</p>
+    <form id="otp-form">
+      <label class="f">Kode OTP<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required placeholder="000000"></label>
+      <button class="btn primary" type="submit">Verifikasi dan masuk</button>
+    </form>
+    <p><button type="button" class="btn" id="otp-resend">Kirim ulang kode</button>
+    <button type="button" class="btn" id="otp-back">Kembali</button></p>`
+    : `
     <form id="auth-form">
       ${setup ? '<label class="f">Nama<input name="name" autocomplete="name" required></label>' : ''}
+      ${setup ? '<label class="f">Email (untuk OTP Admin)<input name="email" type="email" autocomplete="email"></label>' : ''}
       <label class="f">Username<input name="username" autocomplete="username" required></label>
       <label class="f">Password<input name="password" type="password" autocomplete="${setup ? 'new-password' : 'current-password'}" required minlength="8"></label>
       <button class="btn primary" type="submit">${setup ? 'Buat akun Admin Utama' : 'Masuk'}</button>
     </form>
-    ${setup ? '<p class="muted">Akun pertama ini menjadi Admin Utama, satu-satunya yang bisa membuat akun lain.</p>' : ''}
+    ${setup ? '<p class="muted">Akun pertama ini menjadi Admin Utama, satu-satunya yang bisa membuat akun lain.</p>' : ''}`}
   </div></div>`;
+  if (otp) {
+    const tombolUlang = document.getElementById('otp-resend');
+    const segarkanTombol = () => {
+      const sisa = Math.max(0, Math.ceil((otp.resendAt - Date.now()) / 1000));
+      tombolUlang.disabled = sisa > 0;
+      tombolUlang.textContent = sisa > 0 ? `Kirim ulang (${sisa} detik)` : 'Kirim ulang kode';
+      if (sisa <= 0) hentikanTimerOtp();
+    };
+    segarkanTombol();
+    if (otp.resendAt > Date.now()) otpTimer = setInterval(segarkanTombol, 500);
+    document.getElementById('otp-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const code = new FormData(e.target).get('code');
+      state.error = ''; state.pesan = '';
+      try {
+        const data = await api('/api/login/otp', { method: 'POST', body: { challenge: otp.challenge, code } });
+        state.otp = null; state.user = data.user; state.needsSetup = false;
+        await muatSnapshots();
+        render();
+      } catch (err) { state.error = err.message; renderAuth(); }
+    });
+    tombolUlang.addEventListener('click', async () => {
+      state.error = ''; state.pesan = '';
+      try {
+        const data = await api('/api/login/otp/resend', { method: 'POST', body: { challenge: otp.challenge } });
+        state.otp = { ...otp, emailMasked: data.emailMasked || otp.emailMasked, resendAt: Date.now() + (data.resendIn || 60) * 1000 };
+        state.pesan = 'Kode baru dikirim. Periksa email, termasuk folder spam.';
+      } catch (err) { state.error = err.message; }
+      renderAuth();
+    });
+    document.getElementById('otp-back').addEventListener('click', () => {
+      state.otp = null; state.error = ''; state.pesan = ''; renderAuth();
+    });
+    document.querySelector('#otp-form input')?.focus();
+    return;
+  }
   document.getElementById('auth-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    state.error = '';
+    state.error = ''; state.pesan = '';
     try {
       const data = await api(setup ? '/api/setup' : '/api/login', {
         method: 'POST',
-        body: { username: fd.get('username'), name: fd.get('name'), password: fd.get('password') },
+        body: { username: fd.get('username'), name: fd.get('name'), email: fd.get('email'), password: fd.get('password') },
       });
+      if (data.otpRequired) {
+        state.otp = {
+          challenge: data.challenge,
+          emailMasked: data.emailMasked || 'email akun ini',
+          resendAt: Date.now() + (data.resendIn || 0) * 1000,
+        };
+        if (data.deliveryError) state.error = data.deliveryError;
+        else state.pesan = 'Kode dikirim. Periksa email, termasuk folder spam.';
+        renderAuth();
+        return;
+      }
       state.user = data.user; state.needsSetup = false;
       await muatSnapshots();
       render();
@@ -672,18 +736,22 @@ async function viewUpload() {
 }
 
 async function viewPengguna() {
-  const [d, b] = await Promise.all([
+  const [d, b, o] = await Promise.all([
     api('/api/users?' + snapQ()),
     api('/api/backups').catch(() => ({ backups: [], retentionDays: 14, enabled: true })),
+    api('/api/otp-settings').catch(() => ({ settings: {}, adminTanpaEmail: [] })),
   ]);
+  const otpCfg = o.settings || {};
+  const adminTanpaEmail = o.adminTanpaEmail || [];
   renderShell(`
     <p class="lead">Menu ini hanya untuk Admin Utama. Admin biasa, SF, dan Viewer tidak bisa membuat akun.</p>
-    <div class="tabs" role="group" aria-label="Pengaturan pengguna">${[['accounts','Akun pengguna'],['backups','Backup database'],['security','Keamanan']].map(([id,label])=>`<button class="btn" type="button" data-user-tab="${id}" aria-pressed="${userTab === id}">${label}</button>`).join('')}</div>
+    <div class="tabs" role="group" aria-label="Pengaturan pengguna">${[['accounts','Akun pengguna'],['otp','OTP Email'],['backups','Backup database'],['security','Keamanan']].map(([id,label])=>`<button class="btn" type="button" data-user-tab="${id}" aria-pressed="${userTab === id}">${label}</button>`).join('')}</div>
     <section class="card" data-user-section="accounts" ${userTab!=='accounts'?'hidden':''}><h2>Buat akun</h2>
       <form id="user-form">
         <div class="filters">
           <label class="f">Nama<input name="name" required></label>
           <label class="f">Username<input name="username" required></label>
+          <label class="f">Email (OTP Admin)<input name="email" type="email" autocomplete="off"></label>
           <label class="f">Password awal<input name="password" type="password" required minlength="8"></label>
           <label class="f">Role<select name="role" id="user-role">
             <option value="admin">Admin</option><option value="sf">SF</option>
@@ -701,12 +769,35 @@ async function viewPengguna() {
     <section class="card" data-user-section="accounts" ${userTab!=='accounts'?'hidden':''}><h2>Daftar akun</h2>
       ${d.users.map((u) => `<div class="user-row">
         <span><b>${esc(u.name)}</b> <span class="badge">${esc(ROLE_LABEL[u.role])}</span>${u.active ? '' : ' <span class="badge">nonaktif</span>'}<br>
-        <span class="muted">@${esc(u.username)}${u.sfName ? ' · ' + esc(u.sfName) : ''}</span></span>
+        <span class="muted">@${esc(u.username)}${u.sfName ? ' · ' + esc(u.sfName) : ''}${u.email ? ' · ' + esc(u.email) : ''}</span>
+        ${['admin','superadmin'].includes(u.role) && u.active && !u.email ? '<br><span class="badge badge-warn">belum ada email, OTP tidak berlaku</span>' : ''}</span>
         <span>
           <button type="button" class="btn" data-user-aktif="${u.id}" data-aktif="${u.active ? '0' : '1'}">${u.active ? 'Nonaktifkan' : 'Aktifkan'}</button>
+          <button type="button" class="btn" data-user-email="${u.id}">Email</button>
           <button type="button" class="btn" data-user-reset="${u.id}">Reset password</button>
           <button type="button" class="btn danger" data-user-hapus="${u.id}">Hapus</button>
         </span></div>`).join('')}
+    </section>
+    <section class="card" data-user-section="otp" ${userTab!=='otp'?'hidden':''}><h2>OTP email Brevo untuk Admin</h2>
+      <p class="muted">OTP hanya berlaku untuk Admin Utama dan Admin. SF dan Viewer tetap masuk dengan password saja. Admin yang belum punya email tetap bisa masuk dengan password, jadi isi emailnya dulu sebelum mengaktifkan.</p>
+      ${otpCfg.disabledByEnv ? '<div class="error" role="alert">OTP sedang dimatikan lewat OTP_DISABLED di environment panel. Hapus variabel itu lalu restart untuk mengaktifkan lagi.</div>' : ''}
+      ${adminTanpaEmail.length ? `<div class="error" role="alert">Admin belum punya email: ${adminTanpaEmail.map((u) => esc(u.name) + ' (@' + esc(u.username) + ')').join(', ')}. Mereka tetap masuk password saja.</div>` : ''}
+      <form id="otp-settings-form">
+        <label class="check-row"><input type="checkbox" name="enabled" ${otpCfg.enabled ? 'checked' : ''}> Aktifkan OTP email untuk Admin</label>
+        <div class="filters">
+          <label class="f">Kunci API Brevo<input name="apiKey" type="password" autocomplete="off" placeholder="${otpCfg.hasApiKey ? 'Tersimpan ' + esc(otpCfg.apiKeyMasked) + ', kosongkan bila tidak berubah' : 'xkeysib-...'}"></label>
+          <label class="f">Email pengirim<input name="senderEmail" type="email" value="${esc(otpCfg.senderEmail || '')}" placeholder="email yang terverifikasi di Brevo"></label>
+          <label class="f">Nama pengirim<input name="senderName" value="${esc(otpCfg.senderName || 'Monitoring Bali Timur')}"></label>
+        </div>
+        <button class="btn primary" type="submit">Simpan pengaturan OTP</button>
+      </form>
+      <form id="otp-test-form">
+        <div class="filters">
+          <label class="f">Email tujuan tes<input name="email" type="email" placeholder="kosongkan untuk email akun saya"></label>
+        </div>
+        <button class="btn" type="submit">Kirim email tes</button>
+        <span class="muted">Simpan pengaturan dulu, lalu kirim tes sebelum mengaktifkan OTP.</span>
+      </form>
     </section>
     <section class="card" data-user-section="backups" ${userTab!=='backups'?'hidden':''}><h2>Backup database harian</h2>
       <p class="muted">Backup dibuat otomatis tiap hari dan disimpan ${fmt(b.retentionDays)} hari. Isinya seluruh data, jadi simpan file-nya di tempat aman.</p>
@@ -760,6 +851,43 @@ async function viewPengguna() {
       state.pesan = 'Akun dihapus.'; state.error = ''; render();
     } catch (err) { state.error = err.message; render(); }
   }));
+  $app.querySelectorAll('[data-user-email]').forEach((btn) => btn.addEventListener('click', async () => {
+    const u = d.users.find((x) => String(x.id) === btn.dataset.userEmail);
+    const email = prompt(`Email untuk @${u.username} (kosongkan untuk menghapus):`, u.email || '');
+    if (email === null) return;
+    try {
+      await api('/api/users/' + u.id, { method: 'PUT', body: { name: u.name, role: u.role, sfName: u.sfName, active: u.active, email } });
+      state.pesan = 'Email akun diperbarui.'; state.error = ''; render();
+    } catch (err) { state.error = err.message; render(); }
+  }));
+  document.getElementById('otp-settings-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const hasil = await api('/api/otp-settings', {
+        method: 'PUT',
+        body: {
+          enabled: fd.get('enabled') === 'on',
+          apiKey: fd.get('apiKey'),
+          senderEmail: fd.get('senderEmail'),
+          senderName: fd.get('senderName'),
+        },
+      });
+      state.pesan = hasil.settings.enabled
+        ? (hasil.settings.configured ? 'Pengaturan OTP tersimpan dan aktif untuk Admin yang punya email.' : 'Pengaturan OTP tersimpan, tetapi Brevo belum lengkap. Login Admin tetap password saja sampai kunci API dan email pengirim terisi.')
+        : 'Pengaturan OTP tersimpan. OTP belum aktif.';
+      state.error = ''; render();
+    } catch (err) { state.error = err.message; render(); }
+  });
+  document.getElementById('otp-test-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const hasil = await api('/api/otp-settings/test', { method: 'POST', body: { email: fd.get('email') }, timeout: 30000 });
+      state.pesan = `Email tes terkirim ke ${hasil.tujuan} (Brevo HTTP ${hasil.status}). Periksa kotak masuk dan folder spam.`;
+      state.error = ''; render();
+    } catch (err) { state.error = err.message; render(); }
+  });
   document.getElementById('backup-now')?.addEventListener('click', async () => {
     try {
       await api('/api/backups', { method: 'POST' });

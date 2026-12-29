@@ -9,7 +9,7 @@ const express = require('express');
 const XLSX = require('xlsx');
 
 const IS_BUN = typeof Bun !== 'undefined';
-const VERSION = '1.1.1';
+const VERSION = '1.2.0';
 function openDatabase(file) {
   if (IS_BUN) {
     const { Database } = require('bun:sqlite');
@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL DEFAULT '', pass_hash TEXT NOT NULL, salt TEXT NOT NULL,
   role TEXT NOT NULL CHECK (role IN ('superadmin','admin','sf','viewer')),
-  sf_name TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1,
+  sf_name TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1,
   failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS sessions (
@@ -65,6 +66,13 @@ CREATE TABLE IF NOT EXISTS snapshots (
   source TEXT NOT NULL DEFAULT 'upload', data TEXT NOT NULL,
   created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE INDEX IF NOT EXISTS idx_snapshots_periode ON snapshots (periode, id);
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS otp_challenges (
+  token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+  code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0, resends INTEGER NOT NULL DEFAULT 0,
+  last_sent_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0);
 `);
 
 
@@ -93,6 +101,12 @@ CREATE INDEX IF NOT EXISTS idx_snapshots_periode ON snapshots (periode, id);
 }
 
 
+// Migrasi database lama: kolom email untuk OTP Admin.
+{
+  const cols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+  if (!cols.includes('email')) db.exec("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''");
+}
+
 // ---------- Helper umum ----------
 const clean = (v) => String(v ?? '').trim();
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -110,6 +124,121 @@ const normKab = (v) => {
   return k === 'KARANG ASEM' ? 'KARANGASEM' : k;
 };
 const titleKab = (k) => k === 'KARANGASEM' ? 'Karangasem' : k.charAt(0) + k.slice(1).toLowerCase();
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const emailValid = (v) => EMAIL_RE.test(clean(v));
+function maskEmail(email) {
+  const [nama, domain] = clean(email).split('@');
+  if (!domain) return clean(email);
+  return `${nama.slice(0, 1)}***@${domain}`;
+}
+
+// ---------- OTP email Brevo (khusus Admin dan Admin Utama) ----------
+// Kunci API hanya tersimpan di database server. Ke browser hanya dikirim
+// bentuk tersamar; kunci utuh tidak pernah masuk respons, log, atau repo.
+const otpDisabledByEnv = () => /^(1|true|yes)$/i.test(clean(process.env.OTP_DISABLED));
+function getSetting(key, fallback = '') {
+  const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key);
+  return row ? row.value : fallback;
+}
+function setSetting(key, value) {
+  db.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run(key, String(value ?? ''));
+}
+function otpSettings() {
+  return {
+    enabled: getSetting('otp_enabled', '0') === '1',
+    apiKey: getSetting('brevo_api_key', ''),
+    senderEmail: getSetting('brevo_sender_email', ''),
+    senderName: getSetting('brevo_sender_name', 'Monitoring Bali Timur') || 'Monitoring Bali Timur',
+  };
+}
+const otpConfigured = (cfg) => Boolean(cfg.apiKey && emailValid(cfg.senderEmail));
+function publicOtpSettings() {
+  const cfg = otpSettings();
+  return {
+    enabled: cfg.enabled,
+    hasApiKey: Boolean(cfg.apiKey),
+    apiKeyMasked: cfg.apiKey ? `••••${cfg.apiKey.slice(-4)}` : '',
+    senderEmail: cfg.senderEmail,
+    senderName: cfg.senderName,
+    configured: otpConfigured(cfg),
+    disabledByEnv: otpDisabledByEnv(),
+  };
+}
+const otpRequiredFor = (user) => {
+  if (!user || !['admin', 'superadmin'].includes(user.role)) return false;
+  if (otpDisabledByEnv() || !emailValid(user.email)) return false;
+  const cfg = otpSettings();
+  return cfg.enabled && otpConfigured(cfg);
+};
+async function kirimEmailBrevo({ to, toName, subject, text }) {
+  const cfg = otpSettings();
+  if (!otpConfigured(cfg)) {
+    const e = new Error('Pengaturan Brevo belum lengkap. Isi kunci API dan email pengirim dulu.');
+    e.status = 0;
+    throw e;
+  }
+  const url = clean(process.env.BREVO_API_URL) || 'https://api.brevo.com/v3/smtp/email';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'api-key': cfg.apiKey, 'Content-Type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        sender: { name: cfg.senderName, email: cfg.senderEmail },
+        to: [{ email: to, name: toName || to }],
+        subject,
+        textContent: text,
+      }),
+      signal: controller.signal,
+    });
+  } catch (e) {
+    const errKirim = new Error(e && e.name === 'AbortError'
+      ? 'Brevo terlalu lama menjawab. Periksa koneksi internet STB, lalu coba lagi.'
+      : 'Tidak bisa menghubungi Brevo. Periksa koneksi internet STB, lalu coba lagi.');
+    errKirim.status = 0;
+    throw errKirim;
+  } finally {
+    clearTimeout(timer);
+  }
+  const raw = await res.text().catch(() => '');
+  let data = {};
+  try { data = JSON.parse(raw); } catch (_) { /* respons bukan JSON */ }
+  if (!res.ok) {
+    const detail = clean(data.message || data.code || '');
+    const e = new Error(`Brevo menolak pengiriman (HTTP ${res.status})${detail ? ': ' + detail : ''}. Periksa kunci API, email pengirim yang sudah terverifikasi, dan otorisasi IP di Brevo.`);
+    e.status = res.status;
+    throw e;
+  }
+  return { status: res.status, messageId: data.messageId || '' };
+}
+const otpCodeHash = (userId, code) => crypto.createHmac('sha256', SESSION_SECRET).update(`otp:${userId}:${code}`).digest('hex');
+async function buatTantanganOtp(user) {
+  db.prepare('DELETE FROM otp_challenges WHERE expires_at < ?').run(nowMs() - 30 * 60 * 1000);
+  db.prepare('DELETE FROM otp_challenges WHERE user_id = ?').run(user.id);
+  const token = crypto.randomBytes(32).toString('hex');
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  db.prepare(`INSERT INTO otp_challenges
+    (token_hash, user_id, code_hash, expires_at, attempts, resends, last_sent_at, created_at)
+    VALUES (?, ?, ?, ?, 0, 0, ?, ?)`)
+    .run(tokenHash(token), user.id, otpCodeHash(user.id, code), nowMs() + 5 * 60 * 1000, nowMs(), nowMs());
+  let deliveryError = '';
+  try {
+    await kirimEmailBrevo({
+      to: user.email,
+      toName: user.name,
+      subject: 'Kode masuk Monitoring Bali Timur',
+      text: `Kode masuk kamu: ${code}\n\nKode berlaku 5 menit dan hanya bisa dipakai sekali. Bila kamu tidak sedang masuk, abaikan email ini dan ganti password akunmu.`,
+    });
+  } catch (e) {
+    deliveryError = e.message;
+    // Pengiriman gagal: kirim ulang boleh langsung, tidak menunggu jeda.
+    db.prepare('UPDATE otp_challenges SET last_sent_at = 0 WHERE token_hash = ?').run(tokenHash(token));
+  }
+  return { token, deliveryError };
+}
 
 // ---------- Backup database harian (rotasi 14 hari) ----------
 const BACKUP_DIR = path.join(DATA_DIR, 'backup');
@@ -359,7 +488,7 @@ function requireRole(...roles) {
     next();
   };
 }
-const publicUser = (u) => ({ id: u.id, username: u.username, name: u.name, role: u.role, sfName: u.sf_name, active: !!u.active });
+const publicUser = (u) => ({ id: u.id, username: u.username, name: u.name, role: u.role, sfName: u.sf_name, email: u.email || '', active: !!u.active });
 function startSession(res, userId) {
   const token = crypto.randomBytes(32).toString('hex');
   const expires = nowMs() + 30 * 24 * 3600 * 1000;
@@ -384,16 +513,18 @@ app.post('/api/setup', (req, res) => {
   if (userCount > 0) return err(res, 400, 'Akun Admin pertama sudah dibuat. Silakan masuk.');
   const username = clean(req.body?.username).toLowerCase();
   const name = clean(req.body?.name) || username;
+  const email = clean(req.body?.email).toLowerCase();
   const password = String(req.body?.password || '');
   if (!/^[a-z0-9._-]{3,32}$/.test(username)) return err(res, 400, 'Username 3-32 karakter: huruf kecil, angka, titik, strip, atau garis bawah.');
   if (password.length < 8) return err(res, 400, 'Password minimal 8 karakter.');
+  if (email && !emailValid(email)) return err(res, 400, 'Format email tidak benar.');
   const salt = crypto.randomBytes(16).toString('hex');
-  const info = db.prepare('INSERT INTO users (username, name, pass_hash, salt, role) VALUES (?, ?, ?, ?, ?)')
-    .run(username, name, hashPassword(password, salt), salt, 'superadmin');
+  const info = db.prepare('INSERT INTO users (username, name, pass_hash, salt, role, email) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(username, name, hashPassword(password, salt), salt, 'superadmin', email);
   startSession(res, Number(info.lastInsertRowid));
   res.json({ ok: true, user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(Number(info.lastInsertRowid))) });
 });
-app.post('/api/login', (req, res) => {
+app.post('/api/login', async (req, res) => {
   const username = clean(req.body?.username).toLowerCase();
   const password = String(req.body?.password || '');
   const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
@@ -406,9 +537,73 @@ app.post('/api/login', (req, res) => {
       .run(failed, failed >= 8 ? nowMs() + 10 * 60 * 1000 : 0, user.id);
     return err(res, 401, 'Username atau password salah.');
   }
+  if (otpRequiredFor(user)) {
+    const { token, deliveryError } = await buatTantanganOtp(user);
+    return res.json({
+      ok: true, otpRequired: true, challenge: token,
+      emailMasked: maskEmail(user.email),
+      resendIn: deliveryError ? 0 : 60,
+      deliveryError,
+    });
+  }
   db.prepare('UPDATE users SET failed_attempts = 0, locked_until = 0 WHERE id = ?').run(user.id);
   startSession(res, user.id);
   res.json({ ok: true, user: publicUser(user) });
+});
+app.post('/api/login/otp', (req, res) => {
+  const token = clean(req.body?.challenge);
+  const code = clean(req.body?.code);
+  const ch = token ? db.prepare('SELECT * FROM otp_challenges WHERE token_hash = ?').get(tokenHash(token)) : null;
+  if (!ch) return err(res, 400, 'Sesi kode tidak ditemukan. Masuk lagi dengan username dan password.');
+  if (ch.expires_at < nowMs()) {
+    return err(res, 400, 'Kode sudah kedaluwarsa. Tekan kirim ulang untuk kode baru.');
+  }
+  if (ch.attempts >= 5) {
+    db.prepare('DELETE FROM otp_challenges WHERE token_hash = ?').run(ch.token_hash);
+    return err(res, 429, 'Kode salah terlalu banyak kali. Masuk lagi dengan username dan password.');
+  }
+  const user = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(ch.user_id);
+  if (!user) return err(res, 401, 'Akun tidak aktif. Hubungi Admin Utama.');
+  const cocok = /^\d{6}$/.test(code)
+    && crypto.timingSafeEqual(Buffer.from(otpCodeHash(user.id, code)), Buffer.from(ch.code_hash));
+  if (!cocok) {
+    const attempts = ch.attempts + 1;
+    if (attempts >= 5) db.prepare('DELETE FROM otp_challenges WHERE token_hash = ?').run(ch.token_hash);
+    else db.prepare('UPDATE otp_challenges SET attempts = ? WHERE token_hash = ?').run(attempts, ch.token_hash);
+    return err(res, 401, attempts >= 5
+      ? 'Kode salah terlalu banyak kali. Masuk lagi dengan username dan password.'
+      : `Kode salah. Sisa percobaan ${5 - attempts} kali.`);
+  }
+  db.prepare('DELETE FROM otp_challenges WHERE token_hash = ?').run(ch.token_hash);
+  db.prepare('UPDATE users SET failed_attempts = 0, locked_until = 0 WHERE id = ?').run(user.id);
+  startSession(res, user.id);
+  res.json({ ok: true, user: publicUser(user) });
+});
+app.post('/api/login/otp/resend', async (req, res) => {
+  const token = clean(req.body?.challenge);
+  const ch = token ? db.prepare('SELECT * FROM otp_challenges WHERE token_hash = ?').get(tokenHash(token)) : null;
+  if (!ch) return err(res, 400, 'Sesi kode tidak ditemukan. Masuk lagi dengan username dan password.');
+  if (ch.resends >= 3) return err(res, 429, 'Kirim ulang sudah 3 kali. Masuk lagi dengan username dan password.');
+  const jeda = Math.ceil((ch.last_sent_at + 60 * 1000 - nowMs()) / 1000);
+  if (ch.last_sent_at && jeda > 0) return err(res, 429, `Tunggu ${jeda} detik lagi untuk kirim ulang.`);
+  const user = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(ch.user_id);
+  if (!user || !emailValid(user.email)) return err(res, 401, 'Akun tidak bisa menerima kode. Hubungi Admin Utama.');
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  try {
+    await kirimEmailBrevo({
+      to: user.email,
+      toName: user.name,
+      subject: 'Kode masuk Monitoring Bali Timur',
+      text: `Kode masuk kamu: ${code}\n\nKode berlaku 5 menit dan hanya bisa dipakai sekali. Bila kamu tidak sedang masuk, abaikan email ini dan ganti password akunmu.`,
+    });
+  } catch (e) {
+    return err(res, 502, e.message);
+  }
+  db.prepare(`UPDATE otp_challenges
+    SET code_hash = ?, expires_at = ?, attempts = 0, resends = resends + 1, last_sent_at = ?
+    WHERE token_hash = ?`)
+    .run(otpCodeHash(user.id, code), nowMs() + 5 * 60 * 1000, nowMs(), ch.token_hash);
+  res.json({ ok: true, emailMasked: maskEmail(user.email), resendIn: 60, resendsLeft: 3 - (ch.resends + 1) });
 });
 app.post('/api/logout', requireRole(), (req, res) => {
   const m = (req.headers.cookie || '').match(/(?:^|;\s*)sesi=([^;]+)/);
@@ -916,14 +1111,16 @@ app.post('/api/users', requireRole('superadmin'), (req, res) => {
   const password = String(req.body?.password || '');
   const role = clean(req.body?.role);
   const sfName = clean(req.body?.sfName);
+  const email = clean(req.body?.email).toLowerCase();
   if (!/^[a-z0-9._-]{3,32}$/.test(username)) return err(res, 400, 'Username 3-32 karakter: huruf kecil, angka, titik, strip, atau garis bawah.');
   if (password.length < 8) return err(res, 400, 'Password minimal 8 karakter.');
+  if (email && !emailValid(email)) return err(res, 400, 'Format email tidak benar.');
   if (!['superadmin', 'admin', 'sf', 'viewer'].includes(role)) return err(res, 400, 'Role harus superadmin, admin, sf, atau viewer.');
   if (role === 'sf' && !sfName) return err(res, 400, 'Akun SF wajib dipilihkan nama SF-nya.');
   if (db.prepare('SELECT id FROM users WHERE username = ?').get(username)) return err(res, 400, 'Username sudah dipakai.');
   const salt = crypto.randomBytes(16).toString('hex');
-  const info = db.prepare('INSERT INTO users (username, name, pass_hash, salt, role, sf_name) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(username, name, hashPassword(password, salt), salt, role, role === 'sf' ? sfName : '');
+  const info = db.prepare('INSERT INTO users (username, name, pass_hash, salt, role, sf_name, email) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(username, name, hashPassword(password, salt), salt, role, role === 'sf' ? sfName : '', email);
   res.json({ ok: true, user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(Number(info.lastInsertRowid))) });
 });
 app.put('/api/users/:id', requireRole('superadmin'), (req, res) => {
@@ -933,6 +1130,8 @@ app.put('/api/users/:id', requireRole('superadmin'), (req, res) => {
   const name = clean(req.body?.name) || target.name;
   const role = clean(req.body?.role) || target.role;
   const sfName = clean(req.body?.sfName);
+  const email = req.body?.email === undefined ? (target.email || '') : clean(req.body.email).toLowerCase();
+  if (email && !emailValid(email)) return err(res, 400, 'Format email tidak benar.');
   const active = req.body?.active === undefined ? target.active : (req.body.active ? 1 : 0);
   if (!['superadmin', 'admin', 'sf', 'viewer'].includes(role)) return err(res, 400, 'Role harus superadmin, admin, sf, atau viewer.');
   if (role === 'sf' && !sfName) return err(res, 400, 'Akun SF wajib dipilihkan nama SF-nya.');
@@ -941,8 +1140,8 @@ app.put('/api/users/:id', requireRole('superadmin'), (req, res) => {
   if (target.role === 'superadmin' && target.active && superAktif <= 1 && (role !== 'superadmin' || !active)) {
     return err(res, 400, 'Admin Utama aktif terakhir tidak bisa diturunkan atau dinonaktifkan.');
   }
-  db.prepare('UPDATE users SET name = ?, role = ?, sf_name = ?, active = ? WHERE id = ?')
-    .run(name, role, role === 'sf' ? sfName : '', active, id);
+  db.prepare('UPDATE users SET name = ?, role = ?, sf_name = ?, email = ?, active = ? WHERE id = ?')
+    .run(name, role, role === 'sf' ? sfName : '', email, active, id);
   const password = String(req.body?.password || '');
   if (password) {
     if (password.length < 8) return err(res, 400, 'Password baru minimal 8 karakter.');
@@ -961,8 +1160,44 @@ app.delete('/api/users/:id', requireRole('superadmin'), (req, res) => {
   const superAktif = db.prepare("SELECT COUNT(*) c FROM users WHERE role = 'superadmin' AND active = 1").get().c;
   if (target.role === 'superadmin' && target.active && superAktif <= 1) return err(res, 400, 'Admin Utama aktif terakhir tidak bisa dihapus.');
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+  db.prepare('DELETE FROM otp_challenges WHERE user_id = ?').run(id);
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
   res.json({ ok: true });
+});
+// ---------- Pengaturan OTP Brevo (hanya Admin Utama) ----------
+app.get('/api/otp-settings', requireRole('superadmin'), (req, res) => {
+  const adminTanpaEmail = db.prepare(
+    "SELECT username, name, role FROM users WHERE role IN ('admin','superadmin') AND active = 1 AND (email = '' OR email IS NULL) ORDER BY role, username"
+  ).all();
+  res.json({ ok: true, settings: publicOtpSettings(), adminTanpaEmail });
+});
+app.put('/api/otp-settings', requireRole('superadmin'), (req, res) => {
+  const enabled = Boolean(req.body?.enabled);
+  const apiKey = clean(req.body?.apiKey);
+  const senderEmail = clean(req.body?.senderEmail).toLowerCase();
+  const senderName = clean(req.body?.senderName) || 'Monitoring Bali Timur';
+  if (senderEmail && !emailValid(senderEmail)) return err(res, 400, 'Format email pengirim tidak benar.');
+  if (apiKey) setSetting('brevo_api_key', apiKey);
+  if (req.body?.clearApiKey) setSetting('brevo_api_key', '');
+  setSetting('brevo_sender_email', senderEmail);
+  setSetting('brevo_sender_name', senderName);
+  setSetting('otp_enabled', enabled ? '1' : '0');
+  res.json({ ok: true, settings: publicOtpSettings() });
+});
+app.post('/api/otp-settings/test', requireRole('superadmin'), async (req, res) => {
+  const tujuan = clean(req.body?.email).toLowerCase() || clean(req.user.email).toLowerCase();
+  if (!emailValid(tujuan)) return err(res, 400, 'Isi alamat email tujuan tes, atau isi email akun Admin Utama dulu.');
+  try {
+    const hasil = await kirimEmailBrevo({
+      to: tujuan,
+      toName: req.user.name,
+      subject: 'Email tes Monitoring Bali Timur',
+      text: 'Ini email tes dari Monitoring Bali Timur. Pengaturan Brevo sudah bisa mengirim email.\n\nOTP hanya berlaku untuk akun Admin dan Admin Utama.',
+    });
+    res.json({ ok: true, status: hasil.status, messageId: hasil.messageId, tujuan: maskEmail(tujuan) });
+  } catch (e) {
+    return err(res, 502, e.message);
+  }
 });
 app.get('/api/backups', requireRole('superadmin'), (req, res) => {
   res.json({ ok: true, enabled: backupEnabled(), retentionDays: backupRetentionDays(), today: todayWita(), backups: listBackups() });

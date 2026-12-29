@@ -131,7 +131,45 @@ aplikasi bila tersedia), lalu restart aplikasinya. Data di folder
 `data/` tidak ikut terhapus saat update kode, jadi akun, pengaturan
 rate, dan snapshot tetap utuh.
 
-## 9. Masalah umum
+## 9. OTP email Brevo untuk Admin (opsional)
+
+OTP hanya berlaku untuk akun **Admin** dan **Admin Utama**. SF dan
+Viewer tetap masuk dengan password saja. Selama OTP belum diaktifkan,
+semua akun masuk seperti biasa, jadi aktifkan setelah email tes terbukti
+sampai.
+
+1. Di Brevo, buat kunci API: menu **SMTP & API**, tab **API Keys**,
+   buat kunci baru. Kuncinya diawali `xkeysib-`. Salin sekali dan jangan
+   dibagikan; kunci ini tidak perlu dimasukkan ke GitHub atau file apa pun.
+2. Di Brevo, verifikasi email pengirim: menu **Senders & IP**, tambahkan
+   alamat email pengirim dan selesaikan verifikasinya. Email yang belum
+   terverifikasi akan ditolak Brevo.
+3. Bila Brevo memblokir pengiriman dari IP rumah, buka pengaturan
+   keamanan/IP di Brevo dan otorisasi alamat IP publik rumahmu, lalu
+   kirim email tes lagi. IP rumah bisa berubah; bila OTP tiba-tiba
+   gagal, periksa bagian ini dulu.
+4. Di website, masuk sebagai Admin Utama, buka **Pengguna**, isi email
+   tiap akun Admin dan Admin Utama (tombol **Email** di daftar akun).
+   Admin yang belum punya email tetap masuk password saja dan ditandai
+   peringatan di daftar akun.
+5. Buka tab **OTP Email**, isi kunci API Brevo, email pengirim yang
+   sudah terverifikasi, dan nama pengirim. Tekan **Simpan pengaturan
+   OTP** dengan kotak aktifkan masih kosong.
+6. Tekan **Kirim email tes**. Pastikan emailnya sampai (periksa juga
+   folder spam). Bila gagal, pesan di layar menyebut status HTTP Brevo;
+   periksa kunci API, verifikasi pengirim, dan otorisasi IP.
+7. Setelah email tes sampai, centang **Aktifkan OTP email untuk Admin**,
+   simpan, lalu keluar dan masuk lagi untuk mencoba kode 6 digitnya.
+   Kode berlaku 5 menit, sekali pakai, kirim ulang jeda 60 detik
+   maksimal 3 kali.
+
+**Jalan pulih bila terkunci** (email tidak sampai, kunci Brevo salah,
+atau IP diblokir): di AzzuraPanel buka aplikasi ini, tambahkan
+environment variable `OTP_DISABLED=1`, lalu restart aplikasi. Login
+Admin kembali password saja. Setelah masalah Brevo beres, hapus variabel
+itu dan restart lagi untuk mengaktifkan OTP.
+
+## 10. Masalah umum
 
 - **Panel tidak bisa dibuka**: pastikan HP dan STB satu jaringan, coba
   alamat IP STB port 8088. Bila STB kehilangan jaringan, sambung ke
@@ -147,6 +185,9 @@ rate, dan snapshot tetap utuh.
   Domain belum aktif atau belum terhubung (langkah 6).
 - **Lupa password Admin Utama**: tidak ada tombol reset mandiri. Jaga
   password Admin Utama baik-baik dan backup database sebelum utak-atik.
+- **Kode OTP tidak sampai**: periksa folder spam, verifikasi email
+  pengirim di Brevo, dan otorisasi IP rumah di Brevo. Bila tetap gagal,
+  pakai jalan pulih `OTP_DISABLED=1` di langkah 9.
 
 ## Catatan teknis
 
