@@ -1,0 +1,563 @@
+'use strict';
+const $app = document.getElementById('app');
+const state = {
+  user: null, needsSetup: false, view: 'beranda', snapshotId: '',
+  snapshots: [], gap: { kategori: 'simpati-belum-oa', kab: '', sf: '', hari: '', q: '', sort: 'potensi', page: 1 },
+  daily: { kab: '', metrik: 'sa' }, kabTerbuka: '', uploadPreview: null, pesan: '', error: '',
+};
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (n) => Number(n || 0).toLocaleString('id-ID');
+const rp = (n) => 'Rp' + fmt(n);
+const pct = (n) => (Number(n || 0) * 100).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + '%';
+const ROLE_LABEL = { superadmin: 'Admin Utama', admin: 'Admin', sf: 'SF', viewer: 'Viewer' };
+const isAdmin = () => state.user && ['admin', 'superadmin'].includes(state.user.role);
+const isSuper = () => state.user && state.user.role === 'superadmin';
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    method: opts.method || 'GET',
+    headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) throw new Error(data.error || 'Permintaan gagal. Coba lagi.');
+  return data;
+}
+const snapQ = () => state.snapshotId ? `snapshot=${encodeURIComponent(state.snapshotId)}` : '';
+function tanggalId(iso) {
+  if (!iso) return '-';
+  const [y, m, d] = iso.split('-').map(Number);
+  const bulan = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+  return `${d} ${bulan[m]} ${y}`;
+}
+function freshChips(f) {
+  if (!f) return '';
+  return `<div class="fresh">
+    <span class="chip">ST: ${esc(tanggalId(f.st))}</span>
+    <span class="chip">Trx Digipos: ${esc(tanggalId(f.trx_digipos))}</span>
+    <span class="chip">Omzet: ${esc(tanggalId(f.omzet))}</span>
+  </div>`;
+}
+function snapshotPicker() {
+  if (state.snapshots.length < 2) return '';
+  return `<label class="f" style="max-width:280px;margin-bottom:10px">Periode snapshot
+    <select id="snapshot-picker">
+      ${state.snapshots.map((s) => `<option value="${s.id}" ${String(s.id) === String(state.snapshotId) ? 'selected' : ''}>${esc(s.label)} (${esc(s.periode)})</option>`).join('')}
+    </select></label>`;
+}
+
+const MENUS = [
+  ['beranda', 'Beranda'], ['gap', 'Kejar Gap'], ['kabupaten', 'Kabupaten & SF'],
+  ['harian', 'Penjualan Harian'], ['manfee', 'Manfee'], ['upload', 'Upload & Riwayat'],
+  ['pengguna', 'Pengguna'],
+];
+function visibleMenus() {
+  return MENUS.filter(([key]) => {
+    if (key === 'pengguna') return isSuper();
+    if (key === 'upload') return isAdmin();
+    return true;
+  });
+}
+function renderShell(inner) {
+  const menus = visibleMenus();
+  const navBtn = ([key, label]) => `<button type="button" data-view="${key}" ${state.view === key ? 'aria-current="page"' : ''}>${label}</button>`;
+  $app.innerHTML = `<div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><h1>Monitoring Bali Timur</h1><p>${esc(state.user.name)} · ${esc(ROLE_LABEL[state.user.role])}</p></div>
+      ${menus.map(navBtn).join('')}
+      <div class="spacer"></div>
+      <button type="button" id="tema-btn">Tema terang/gelap</button>
+      <button type="button" id="keluar-btn">Keluar</button>
+    </aside>
+    <main class="main">
+      <div class="topbar">
+        <div class="brand"><h1>Monitoring Bali Timur</h1><p>${esc(state.user.name)} · ${esc(ROLE_LABEL[state.user.role])}</p></div>
+        <div class="top-actions">
+          <button type="button" class="icon-btn" id="tema-btn-2">Tema</button>
+          <button type="button" class="icon-btn" id="keluar-btn-2">Keluar</button>
+        </div>
+      </div>
+      ${state.error ? `<div class="error" role="alert">${esc(state.error)}</div>` : ''}
+      ${state.pesan ? `<div class="notice" role="status">${esc(state.pesan)}</div>` : ''}
+      ${inner}
+    </main>
+    <nav class="bottomnav" aria-label="Menu utama">${menus.map(navBtn).join('')}</nav>
+  </div>`;
+  $app.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => {
+    state.view = b.dataset.view; state.error = ''; state.pesan = ''; render();
+  }));
+  const tema = () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem('monitoring-tema', next); } catch (e) {}
+  };
+  ['tema-btn', 'tema-btn-2'].forEach((id) => document.getElementById(id)?.addEventListener('click', tema));
+  const keluar = async () => { await api('/api/logout', { method: 'POST' }).catch(() => {}); state.user = null; render(); };
+  ['keluar-btn', 'keluar-btn-2'].forEach((id) => document.getElementById(id)?.addEventListener('click', keluar));
+  document.getElementById('snapshot-picker')?.addEventListener('change', (e) => {
+    state.snapshotId = e.target.value; state.gap.page = 1; render();
+  });
+}
+function renderAuth() {
+  const setup = state.needsSetup;
+  $app.innerHTML = `<div class="auth"><div class="auth-card">
+    <div class="brand"><h1>Monitoring Bali Timur</h1>
+    <p>${setup ? 'Buat akun Admin Utama pertama untuk mulai.' : 'Masuk untuk melihat monitoring.'}</p></div>
+    ${state.error ? `<div class="error" role="alert">${esc(state.error)}</div>` : ''}
+    <form id="auth-form">
+      ${setup ? '<label class="f">Nama<input name="name" autocomplete="name" required></label>' : ''}
+      <label class="f">Username<input name="username" autocomplete="username" required></label>
+      <label class="f">Password<input name="password" type="password" autocomplete="${setup ? 'new-password' : 'current-password'}" required minlength="8"></label>
+      <button class="btn primary" type="submit">${setup ? 'Buat akun Admin Utama' : 'Masuk'}</button>
+    </form>
+    ${setup ? '<p class="muted">Akun pertama ini menjadi Admin Utama, satu-satunya yang bisa membuat akun lain.</p>' : ''}
+  </div></div>`;
+  document.getElementById('auth-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    state.error = '';
+    try {
+      const data = await api(setup ? '/api/setup' : '/api/login', {
+        method: 'POST',
+        body: { username: fd.get('username'), name: fd.get('name'), password: fd.get('password') },
+      });
+      state.user = data.user; state.needsSetup = false;
+      await muatSnapshots();
+      render();
+    } catch (err) { state.error = err.message; renderAuth(); }
+  });
+}
+async function muatSnapshots() {
+  const data = await api('/api/snapshots');
+  state.snapshots = data.snapshots;
+  if (!state.snapshotId && data.snapshots.length) state.snapshotId = String(data.snapshots[0].id);
+}
+
+function kosongHtml() {
+  return `<div class="card"><h2>Belum ada data monitoring</h2>
+    <p class="muted">Database masih kosong. ${isAdmin()
+      ? 'Upload file master monitoring (.xlsx, format 11 sheet) di menu <b>Upload &amp; Riwayat</b>, periksa pratinjau validasinya, lalu simpan sebagai snapshot. Setelah itu semua menu terisi.'
+      : 'Minta Admin mengupload file master monitoring di menu Upload &amp; Riwayat.'}</p>
+    ${isAdmin() ? '<button type="button" class="btn primary" id="ke-upload">Ke Upload &amp; Riwayat</button>' : ''}
+  </div>`;
+}
+function bindKosong() {
+  document.getElementById('ke-upload')?.addEventListener('click', () => { state.view = 'upload'; render(); });
+}
+const adaData = () => state.snapshots.length > 0;
+
+async function viewBeranda() {
+  if (!adaData()) { renderShell(snapshotPicker() + kosongHtml()); bindKosong(); return; }
+  const d = await api('/api/dashboard?' + snapQ());
+  const t = d.total;
+  const kpi = (lab, val, sub, hot) => `<div class="kpi${hot ? ' hot' : ''}"><div class="lab">${lab}</div><div class="val">${val}</div><div class="sub">${sub}</div></div>`;
+  renderShell(`${snapshotPicker()}${freshChips(d.snapshot.freshness)}
+    <div class="kpis">
+      ${kpi('OA SA All', pct(t.ratio.sa), `${fmt(t.oaSa)} dari ${fmt(t.outlet)} outlet · gap ${fmt(t.gap.sa)}`, true)}
+      ${kpi('OA Simpati', pct(t.ratio.simpati), `${fmt(t.oaSimpati)} outlet · gap ${fmt(t.gap.simpati)}`)}
+      ${kpi('OA BYU', pct(t.ratio.byu), `${fmt(t.oaByu)} outlet · gap ${fmt(t.gap.byu)}`)}
+      ${kpi('OA VF', pct(t.ratio.vf), `${fmt(t.oaVf)} outlet · gap ${fmt(t.gap.vf)}`)}
+      ${kpi('Qty SA MtD', fmt(t.sa), `Simpati ${fmt(t.simpati)} · BYU ${fmt(t.byu)}`)}
+      ${kpi('Qty VF MtD', fmt(t.vf), `Cashless OA ${pct(t.ratio.cashless)} · gap ${fmt(t.gap.cashless)}`)}
+      ${kpi('Manfee total', rp(t.manfee.total), `Tanpa omzet ${rp(t.manfee.tanpaOmzet)}`, true)}
+      ${kpi('Tier 0', fmt(t.tier0Perdana + t.tier0Voucher), `Perdana ${fmt(t.tier0Perdana)} · Voucher ${fmt(t.tier0Voucher)}`)}
+    </div>
+    <div class="grid2">
+      <section class="card"><h2>OA Simpati per kabupaten</h2>
+        ${d.perKab.map((k) => `<div class="barlab"><span>${esc(k.label)}</span><b>${pct(k.ratio.simpati)}</b></div>
+          <div class="bar"><i style="width:${Math.round(k.ratio.simpati * 100)}%"></i></div>
+          <p class="muted" style="margin:-8px 0 12px">Gap ${fmt(k.gap.simpati)} dari ${fmt(k.outlet)} outlet</p>`).join('') || '<p class="empty">Tidak ada data.</p>'}
+      </section>
+      <section class="card"><h2>Daftar aksi terbesar</h2>
+        ${d.aksi.map((a) => `<button type="button" class="rowline" data-aksi="${esc(a.kategori)}"><span>${esc(a.label)}</span><b>${fmt(a.jumlah)} outlet</b></button>`).join('')}
+      </section>
+    </div>`);
+  $app.querySelectorAll('[data-aksi]').forEach((b) => b.addEventListener('click', () => {
+    state.gap = { ...state.gap, kategori: b.dataset.aksi, page: 1 };
+    state.view = 'gap'; render();
+  }));
+}
+
+async function viewGap() {
+  if (!adaData()) { renderShell(kosongHtml()); bindKosong(); return; }
+  const g = state.gap;
+  const params = new URLSearchParams({ kategori: g.kategori, kab: g.kab, sf: g.sf, hari: g.hari, q: g.q, sort: g.sort, page: g.page, pageSize: 25 });
+  if (state.snapshotId) params.set('snapshot', state.snapshotId);
+  const d = await api('/api/gap?' + params);
+  const csvParams = new URLSearchParams(params); csvParams.delete('page'); csvParams.delete('pageSize');
+  const opt = (v, label, cur) => `<option value="${esc(v)}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(label)}</option>`;
+  renderShell(`${snapshotPicker()}<h2 class="page">Kejar Gap</h2>
+    <p class="lead">${fmt(d.total)} outlet pada kategori ini. Potensi adalah tambahan manfee bila naik ke tier berikut.</p>
+    <div class="tabs" role="group" aria-label="Kategori gap">
+      ${d.kategoriList.map((k) => `<button type="button" data-kat="${esc(k.key)}" aria-pressed="${k.key === g.kategori}">${esc(k.label)} (${fmt(k.jumlah)})</button>`).join('')}
+    </div>
+    <div class="filters">
+      <label class="f">Kabupaten<select id="f-kab">${opt('', 'Semua kabupaten', g.kab)}${['BANGLI', 'GIANYAR', 'KARANGASEM', 'KLUNGKUNG'].map((k) => opt(k, k === 'KARANGASEM' ? 'Karangasem' : k[0] + k.slice(1).toLowerCase(), g.kab)).join('')}</select></label>
+      <label class="f">SF<select id="f-sf">${opt('', 'Semua SF', g.sf)}${d.sfList.map((s) => opt(s, s, g.sf)).join('')}</select></label>
+      <label class="f">Hari kunjungan<select id="f-hari">${opt('', 'Semua hari', g.hari)}${d.hariList.map((h) => opt(h, h, g.hari)).join('')}</select></label>
+      <label class="f">Urutkan<select id="f-sort">${opt('potensi', 'Potensi manfee terbesar', g.sort)}${opt('kurang', 'Kurang paling sedikit', g.sort)}</select></label>
+      <label class="f full">Cari nama outlet atau ID<input id="f-q" value="${esc(g.q)}" placeholder="Ketik lalu tekan Enter"></label>
+    </div>
+    <p><a class="btn" href="/api/gap.csv?${csvParams}">Unduh CSV hasil filter</a></p>
+    ${d.rows.length ? d.rows.map((o) => `<article class="outlet-card">
+      <div class="nama">${esc(o.nama)}</div>
+      <div class="meta">${esc(o.id)} · ${esc(o.kab)} · ${esc(o.kec)} · ${esc(o.sf)} · kunjungan ${esc(o.hari)} (${esc(o.jadwal)})</div>
+      <div class="nums"><span>Simpati <b>${fmt(o.simpati)}</b></span><span>BYU <b>${fmt(o.byu)}</b></span><span>SA <b>${fmt(o.sa)}</b></span><span>VF <b>${fmt(o.vf)}</b></span><span>Trx <b>${fmt(o.trx_total)}</b></span><span>Omzet status <b>${fmt(o.omzet_status)}</b></span></div>
+      ${o.peluang ? `<div class="peluang">Peluang ${esc(o.peluang.jenis)}: kurang <b>${fmt(o.peluang.kurang)}</b> lagi ke ${esc(o.peluang.label)}${o.peluang.potensi ? `, potensi tambahan <b>${rp(o.peluang.potensi)}</b>` : ''}.</div>` : ''}
+    </article>`).join('') : '<div class="card empty">Tidak ada outlet yang cocok dengan filter ini.</div>'}
+    <div class="pager">
+      <button type="button" class="btn" id="page-prev" ${d.page <= 1 ? 'disabled' : ''}>Sebelumnya</button>
+      <span class="muted">Halaman ${fmt(d.page)} dari ${fmt(d.pages)}</span>
+      <button type="button" class="btn" id="page-next" ${d.page >= d.pages ? 'disabled' : ''}>Berikutnya</button>
+    </div>`);
+  $app.querySelectorAll('[data-kat]').forEach((b) => b.addEventListener('click', () => {
+    state.gap.kategori = b.dataset.kat; state.gap.page = 1; render();
+  }));
+  const bind = (id, key) => document.getElementById(id)?.addEventListener('change', (e) => {
+    state.gap[key] = e.target.value; state.gap.page = 1; render();
+  });
+  bind('f-kab', 'kab'); bind('f-sf', 'sf'); bind('f-hari', 'hari'); bind('f-sort', 'sort');
+  document.getElementById('f-q')?.addEventListener('change', (e) => { state.gap.q = e.target.value; state.gap.page = 1; render(); });
+  document.getElementById('page-prev')?.addEventListener('click', () => { state.gap.page--; render(); });
+  document.getElementById('page-next')?.addEventListener('click', () => { state.gap.page++; render(); });
+}
+
+async function viewKabupaten() {
+  if (!adaData()) { renderShell(kosongHtml()); bindKosong(); return; }
+  const d = await api('/api/kabupaten-sf?' + snapQ());
+  const baris = (x, nama) => `<tr><td>${esc(nama)}</td><td>${fmt(x.outlet)}</td><td>${pct(x.ratio.simpati)}</td><td>${fmt(x.gap.simpati)}</td><td>${pct(x.ratio.byu)}</td><td>${fmt(x.gap.byu)}</td><td>${fmt(x.sa)}</td><td>${fmt(x.vf)}</td><td>${rp(x.manfee.total)}</td></tr>`;
+  renderShell(`${snapshotPicker()}<h2 class="page">Kabupaten &amp; SF</h2>
+    <p class="lead">Klik kabupaten untuk melihat SF-nya, klik nama SF untuk membuka Kejar Gap miliknya.</p>
+    ${d.kabupaten.map((k) => `<section class="card">
+      <button type="button" class="rowline" data-kab="${esc(k.kab)}"><span><b>${esc(k.label)}</b><br><span class="muted">${fmt(k.outlet)} outlet · OA Simpati ${pct(k.ratio.simpati)} · gap ${fmt(k.gap.simpati)}</span></span><b>${rp(k.manfee.total)}</b></button>
+      ${state.kabTerbuka === k.kab ? `<div class="tablewrap" style="margin-top:10px"><table>
+        <thead><tr><th>SF</th><th>Outlet</th><th>OA Simpati</th><th>Gap</th><th>OA BYU</th><th>Gap</th><th>Qty SA</th><th>Qty VF</th><th>Manfee</th></tr></thead>
+        <tbody>${k.sf.map((s) => baris(s, s.sf)).join('')}</tbody></table></div>
+        <p>${k.sf.map((s) => `<button type="button" class="btn" data-sf-gap="${esc(s.sf)}" data-kab-gap="${esc(k.kab)}" style="margin:0 6px 6px 0">Gap ${esc(s.sf)}</button>`).join('')}</p>` : ''}
+    </section>`).join('') || '<div class="card empty">Tidak ada data.</div>'}`);
+  $app.querySelectorAll('[data-kab]').forEach((b) => b.addEventListener('click', () => {
+    state.kabTerbuka = state.kabTerbuka === b.dataset.kab ? '' : b.dataset.kab; render();
+  }));
+  $app.querySelectorAll('[data-sf-gap]').forEach((b) => b.addEventListener('click', () => {
+    state.gap = { ...state.gap, kab: b.dataset.kabGap, sf: b.dataset.sfGap, page: 1 };
+    state.view = 'gap'; render();
+  }));
+}
+
+const METRIK = [['simpati', 'Qty Simpati (Perdana)'], ['byu', 'Qty BYU (Perdana)'], ['sa', 'Qty SA All (Perdana)'], ['vf', 'Qty VF All (Voucher)']];
+async function viewHarian() {
+  if (!adaData()) { renderShell(kosongHtml()); bindKosong(); return; }
+  const params = new URLSearchParams();
+  if (state.snapshotId) params.set('snapshot', state.snapshotId);
+  if (state.daily.kab) params.set('kab', state.daily.kab);
+  const d = await api('/api/daily?' + params);
+  const m = state.daily.metrik;
+  const maks = Math.max(1, ...d.tanggal.map((t) => d.totalBaliTimur.perHari[t]?.[m] || 0));
+  const sel = (v) => v === null || v === undefined ? '–' : fmt(v[m]);
+  const barisTabel = (nama, perHari, total, kelas) => `<tr class="${kelas || ''}"><td>${esc(nama)}</td>${d.tanggal.map((t) => `<td>${sel(perHari[t])}</td>`).join('')}<td>${fmt(total[m])}</td></tr>`;
+  renderShell(`${snapshotPicker()}<h2 class="page">Penjualan Harian</h2>
+    <p class="lead">Filter per kabupaten, baris per nama SF seperti sheet Penjualan Harian di Excel. Hari tanpa data tampil tanda –.</p>
+    <div class="filters">
+      <label class="f">Kabupaten<select id="d-kab">
+        <option value="" ${!d.kab ? 'selected' : ''}>Bali Timur (semua)</option>
+        ${['BANGLI', 'GIANYAR', 'KARANGASEM', 'KLUNGKUNG'].map((k) => `<option value="${k}" ${d.kab === k ? 'selected' : ''}>${k === 'KARANGASEM' ? 'Karangasem' : k[0] + k.slice(1).toLowerCase()}</option>`).join('')}
+      </select></label>
+      <label class="f">Metrik<select id="d-metrik">
+        ${METRIK.map(([key, label]) => `<option value="${key}" ${m === key ? 'selected' : ''}>${label}</option>`).join('')}
+      </select></label>
+    </div>
+    <section class="card"><h2>${esc(METRIK.find(([k]) => k === m)[1])}${d.kab ? ' · ' + esc(d.kab) : ' · Bali Timur'}</h2>
+      <div class="chart" role="img" aria-label="Grafik penjualan harian">
+        ${d.tanggal.map((t) => { const v = d.totalBaliTimur.perHari[t]?.[m] || 0; return `<div class="col" title="${esc(t)}: ${fmt(v)}"><i style="height:${Math.max(2, Math.round(v / maks * 100))}%"></i><span>${Number(t.slice(8))}</span></div>`; }).join('')}
+      </div>
+    </section>
+    <div class="tablewrap"><table class="daily-table">
+      <thead><tr><th>Nama SF</th>${d.tanggal.map((t) => `<th>${Number(t.slice(8))}</th>`).join('')}<th>TOTAL</th></tr></thead>
+      <tbody>
+        ${d.grup.map((g) => `
+          ${g.sf.map((r) => barisTabel(r.sf, r.perHari, r.total)).join('')}
+          ${barisTabel('Subtotal ' + g.label, g.subtotal.perHari, g.subtotal.total, 'subtotal')}`).join('')}
+        ${!d.kab ? barisTabel('TOTAL BALI TIMUR', d.totalBaliTimur.perHari, d.totalBaliTimur.total, 'total') : ''}
+      </tbody>
+    </table></div>`);
+  document.getElementById('d-kab')?.addEventListener('change', (e) => { state.daily.kab = e.target.value; render(); });
+  document.getElementById('d-metrik')?.addEventListener('change', (e) => { state.daily.metrik = e.target.value; render(); });
+}
+
+async function viewManfee() {
+  if (!adaData()) { renderShell(kosongHtml()); bindKosong(); return; }
+  const d = await api('/api/manfee?' + snapQ());
+  const t = d.total;
+  const komponen = [['ST Perdana', t.manfee.perdana], ['ST Voucher', t.manfee.voucher], ['Outlet Aktif', t.manfee.aktif], ['Omzet', t.manfee.omzet]];
+  const maks = Math.max(1, ...komponen.map(([, v]) => v));
+  const tierBaris = (judul, labels, counts) => `<h3>${judul}</h3><div class="tablewrap"><table>
+    <thead><tr><th>Tier</th>${labels.map((l) => `<th>${esc(l)}</th>`).join('')}</tr></thead>
+    <tbody><tr><td>Outlet</td>${counts.map((c) => `<td>${fmt(c)}</td>`).join('')}</tr></tbody></table></div>`;
+  const rateInput = (grup, key, label) => `<label class="f">${label}<input type="number" min="0" step="500" name="rate.${grup}.${key}" value="${esc(d.rates[grup][key])}" ${d.canEdit ? '' : 'disabled'}></label>`;
+  const thInput = (key, label) => `<label class="f">${label}<input name="th.${key}" value="${esc(d.thresholds[key].join(', '))}" ${d.canEdit ? '' : 'disabled'}></label>`;
+  renderShell(`${snapshotPicker()}${freshChips(d.snapshot.freshness)}
+    <h2 class="page">Manfee</h2>
+    <div class="kpis">
+      <div class="kpi hot"><div class="lab">Total termasuk omzet</div><div class="val">${rp(t.manfee.total)}</div><div class="sub">Periode ${esc(d.snapshot.label)}</div></div>
+      <div class="kpi"><div class="lab">Subtotal tanpa omzet</div><div class="val">${rp(t.manfee.tanpaOmzet)}</div><div class="sub">Perdana + voucher + outlet aktif</div></div>
+    </div>
+    <section class="card"><h2>Rincian per komponen</h2>
+      ${komponen.map(([label, v]) => `<div class="barlab"><span>${label}</span><b>${rp(v)}</b></div><div class="bar"><i style="width:${Math.round(v / maks * 100)}%"></i></div>`).join('')}
+    </section>
+    <section class="card"><h2>Per kabupaten</h2><div class="tablewrap"><table>
+      <thead><tr><th>Kabupaten</th><th>Perdana</th><th>Voucher</th><th>Aktif</th><th>Omzet</th><th>Total</th></tr></thead>
+      <tbody>${d.perKab.map((k) => `<tr><td>${esc(k.label)}</td><td>${rp(k.manfee.perdana)}</td><td>${rp(k.manfee.voucher)}</td><td>${rp(k.manfee.aktif)}</td><td>${rp(k.manfee.omzet)}</td><td><b>${rp(k.manfee.total)}</b></td></tr>`).join('')}</tbody>
+    </table></div></section>
+    <section class="card"><h2>Per SF</h2><div class="tablewrap"><table>
+      <thead><tr><th>SF</th><th>Kabupaten</th><th>Outlet</th><th>Perdana</th><th>Voucher</th><th>Aktif</th><th>Omzet</th><th>Total</th></tr></thead>
+      <tbody>${d.perSf.map((s) => `<tr><td>${esc(s.sf)}</td><td>${esc(s.kab)}</td><td>${fmt(s.outlet)}</td><td>${rp(s.manfee.perdana)}</td><td>${rp(s.manfee.voucher)}</td><td>${rp(s.manfee.aktif)}</td><td>${rp(s.manfee.omzet)}</td><td><b>${rp(s.manfee.total)}</b></td></tr>`).join('')}</tbody>
+    </table></div></section>
+    <section class="card"><h2>Distribusi tier</h2>
+      ${tierBaris('Perdana (SA)', d.tierLabels.perdana, t.tierPerdana)}
+      ${tierBaris('Voucher (VF)', d.tierLabels.voucher, t.tierVoucher)}
+      ${tierBaris('Outlet aktif (trx)', d.tierLabels.aktif, t.tierAktif)}
+      ${tierBaris('Omzet', d.tierLabels.omzet, t.tierOmzet)}
+    </section>
+    <section class="card"><h2>Rate &amp; threshold periode ini</h2>
+      ${d.canEdit ? '<p class="muted">Diubah Admin, tersimpan untuk snapshot periode ini. Angka manfee langsung dihitung ulang.</p>' : '<p class="muted">Hanya Admin yang bisa mengubah rate dan threshold.</p>'}
+      <form id="settings-form">
+        <h3>Rate perdana</h3><div class="rate-grid">
+          ${rateInput('perdana_high', 'ge5', 'Tier >=5')}${rateInput('perdana_high', 'ge11', 'Tier >=11')}${rateInput('perdana_high', 'ge21', 'Tier >=21')}${rateInput('perdana_high', 'ge40', 'Tier >=40')}
+        </div>
+        <h3>Rate voucher</h3><div class="rate-grid">
+          ${rateInput('voucher_high', 'ge10', 'Tier >=10')}${rateInput('voucher_high', 'ge21', 'Tier >=21')}${rateInput('voucher_high', 'ge51', 'Tier >=51')}${rateInput('voucher_high', 'ge100', 'Tier >=100')}
+        </div>
+        <h3>Rate outlet aktif</h3><div class="rate-grid">
+          ${['ge2', 'ge5', 'ge11', 'ge21', 'ge51', 'ge101', 'ge151'].map((k) => rateInput('outlet_aktif_high', k, 'Trx ' + k.replace('ge', '>='))).join('')}
+        </div>
+        <h3>Rate omzet</h3><div class="rate-grid">
+          ${rateInput('omzet_high', 'status1', 'Status 1')}${rateInput('omzet_high', 'status2', 'Status 2')}${rateInput('omzet_high', 'status3', 'Status 3')}
+        </div>
+        <h3>Threshold (pisahkan koma, naik berurutan)</h3><div class="rate-grid">
+          ${thInput('perdana_sa', 'Tier perdana dari SA')}${thInput('voucher_vf', 'Tier voucher dari VF')}${thInput('outlet_aktif_trx', 'Outlet aktif dari trx')}
+        </div>
+        ${d.canEdit ? '<p><button class="btn primary" type="submit">Simpan rate &amp; threshold</button></p>' : ''}
+      </form>
+    </section>`);
+  document.getElementById('settings-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!d.canEdit) return;
+    const fd = new FormData(e.target);
+    const rates = JSON.parse(JSON.stringify(d.rates));
+    const thresholds = JSON.parse(JSON.stringify(d.thresholds));
+    for (const [name, value] of fd.entries()) {
+      const parts = name.split('.');
+      if (parts[0] === 'rate') rates[parts[1]][parts[2]] = Number(value) || 0;
+      if (parts[0] === 'th') thresholds[parts[1]] = String(value).split(',').map((x) => Number(x.trim()));
+    }
+    try {
+      await api('/api/settings', { method: 'PUT', body: { snapshot: state.snapshotId, rates, thresholds } });
+      state.pesan = 'Rate dan threshold tersimpan.'; state.error = ''; render();
+    } catch (err) { state.error = err.message; render(); }
+  });
+}
+
+async function viewUpload() {
+  const p = state.uploadPreview;
+  renderShell(`<h2 class="page">Upload &amp; Riwayat</h2>
+    <p class="lead">Upload file master monitoring .xlsx format 11 sheet yang sama. Pratinjau validasi tampil dulu, data baru tersimpan setelah kamu menekan simpan, dan snapshot lama tidak dihapus.</p>
+    <section class="card"><h2>Upload file master</h2>
+      <form id="upload-form">
+        <label class="f">File master (.xlsx)<input type="file" id="upload-file" accept=".xlsx" required></label>
+        <p><button class="btn primary" type="submit">Baca &amp; pratinjau</button></p>
+      </form>
+      <div id="upload-status" class="muted" role="status"></div>
+    </section>
+    ${p ? `<section class="card"><h2>Pratinjau validasi · periode ${esc(p.periode)}</h2>
+      ${freshChips(p.freshness)}
+      <div class="tablewrap"><table><tbody>
+        <tr><td>Outlet PJP</td><td>${fmt(p.validasi.outlet_pjp)}</td></tr>
+        <tr><td>Baris ST</td><td>${fmt(p.validasi.st_baris)}</td></tr>
+        <tr><td>Qty SA / VF</td><td>${fmt(p.ringkasan.sa)} / ${fmt(p.ringkasan.vf)}</td></tr>
+        <tr><td>Manfee total</td><td>${rp(p.ringkasan.manfee.total)}</td></tr>
+        <tr><td>Serial berulang</td><td>${fmt(p.validasi.serial_berulang_nilai)} nilai, ${fmt(p.validasi.serial_baris_ekstra)} baris ekstra</td></tr>
+        <tr><td>ST outlet tidak terpetakan</td><td>${fmt(p.validasi.st_tidak_terpetakan)} baris</td></tr>
+        <tr><td>Trx non fisik (dilewati)</td><td>${fmt(p.validasi.trx_non_fisik)} baris</td></tr>
+        <tr><td>Omzet outlet tidak terpetakan</td><td>${fmt(p.validasi.omzet_tidak_terpetakan)} outlet</td></tr>
+        ${Object.entries(p.validasi.jumlah_baris_sheet || {}).map(([sheet, n]) => `<tr><td>Sheet ${esc(sheet)}</td><td>${fmt(n)} baris</td></tr>`).join('')}
+      </tbody></table></div>
+      ${(p.validasi.catatan || []).map((c) => `<p class="muted">Catatan: ${esc(c)}</p>`).join('')}
+      <form id="save-upload-form">
+        <label class="f" style="max-width:280px">Tanggal data omzet (koreksi bila label file belum diganti)
+          <input type="date" id="omzet-tanggal" value="${esc(p.freshness.omzet || '')}"></label>
+        <p><button class="btn primary" type="submit">Simpan sebagai snapshot</button>
+        <button class="btn" type="button" id="batal-upload">Batal</button></p>
+      </form>
+    </section>` : ''}
+    <section class="card"><h2>Riwayat snapshot</h2>
+      ${state.snapshots.length ? state.snapshots.map((s) => `<div class="rowline"><span><b>${esc(s.label)}</b> (${esc(s.periode)})<br><span class="muted">${esc(s.source)} · ${esc(s.createdAt)}</span></span>
+        <button type="button" class="btn" data-pilih-snapshot="${s.id}">${String(s.id) === String(state.snapshotId) ? 'Sedang dilihat' : 'Lihat'}</button></div>`).join('')
+        : '<p class="empty">Belum ada snapshot. Upload file master pertama di atas.</p>'}
+    </section>`);
+  document.getElementById('upload-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const file = document.getElementById('upload-file').files[0];
+    const status = document.getElementById('upload-status');
+    if (!file) return;
+    status.textContent = 'Membaca file…';
+    try {
+      const buf = await file.arrayBuffer();
+      let binary = '';
+      const bytes = new Uint8Array(buf);
+      for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+      state.uploadPreview = await api('/api/upload/preview', {
+        method: 'POST', body: { namaFile: file.name, base64: btoa(binary) },
+      });
+      state.error = ''; render();
+    } catch (err) { state.error = err.message; render(); }
+  });
+  document.getElementById('batal-upload')?.addEventListener('click', () => { state.uploadPreview = null; render(); });
+  document.getElementById('save-upload-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const hasil = await api('/api/upload/save', {
+        method: 'POST',
+        body: { previewId: state.uploadPreview.previewId, omzetTanggal: document.getElementById('omzet-tanggal').value },
+      });
+      state.uploadPreview = null;
+      state.snapshotId = String(hasil.snapshotId);
+      await muatSnapshots();
+      state.pesan = `Snapshot ${hasil.label} tersimpan.`; state.error = '';
+      state.view = 'beranda'; render();
+    } catch (err) { state.error = err.message; render(); }
+  });
+  $app.querySelectorAll('[data-pilih-snapshot]').forEach((b) => b.addEventListener('click', () => {
+    state.snapshotId = b.dataset.pilihSnapshot; state.view = 'beranda'; render();
+  }));
+}
+
+async function viewPengguna() {
+  const [d, b] = await Promise.all([
+    api('/api/users?' + snapQ()),
+    api('/api/backups').catch(() => ({ backups: [], retentionDays: 14, enabled: true })),
+  ]);
+  renderShell(`<h2 class="page">Pengguna</h2>
+    <p class="lead">Hanya Admin Utama yang bisa membuka menu ini dan membuat atau mengubah akun. Admin biasa, SF, dan Viewer tidak punya akses pembuatan akun.</p>
+    <section class="card"><h2>Buat akun</h2>
+      <form id="user-form">
+        <div class="filters">
+          <label class="f">Nama<input name="name" required></label>
+          <label class="f">Username<input name="username" required></label>
+          <label class="f">Password awal<input name="password" type="password" required minlength="8"></label>
+          <label class="f">Role<select name="role" id="user-role">
+            <option value="admin">Admin</option><option value="sf">SF</option>
+            <option value="viewer">Viewer</option><option value="superadmin">Admin Utama</option>
+          </select></label>
+          <label class="f" id="user-sf-wrap" hidden>Nama SF<select name="sfName">
+            <option value="">Pilih nama SF</option>
+            ${d.sfList.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('')}
+          </select></label>
+        </div>
+        <button class="btn primary" type="submit">Buat akun</button>
+        ${d.sfList.length ? '' : '<p class="muted">Nama SF muncul setelah file master pertama diupload.</p>'}
+      </form>
+    </section>
+    <section class="card"><h2>Daftar akun</h2>
+      ${d.users.map((u) => `<div class="user-row">
+        <span><b>${esc(u.name)}</b> <span class="badge">${esc(ROLE_LABEL[u.role])}</span>${u.active ? '' : ' <span class="badge">nonaktif</span>'}<br>
+        <span class="muted">@${esc(u.username)}${u.sfName ? ' · ' + esc(u.sfName) : ''}</span></span>
+        <span>
+          <button type="button" class="btn" data-user-aktif="${u.id}" data-aktif="${u.active ? '0' : '1'}">${u.active ? 'Nonaktifkan' : 'Aktifkan'}</button>
+          <button type="button" class="btn" data-user-reset="${u.id}">Reset password</button>
+          <button type="button" class="btn danger" data-user-hapus="${u.id}">Hapus</button>
+        </span></div>`).join('')}
+    </section>
+    <section class="card"><h2>Backup database harian</h2>
+      <p class="muted">Otomatis sekali sehari ke data/backup, disimpan ${fmt(b.retentionDays)} hari. File backup berisi seluruh data, simpan di tempat aman.</p>
+      <p><button type="button" class="btn primary" id="backup-now">Buat backup sekarang</button></p>
+      ${(b.backups || []).map((x) => `<div class="rowline"><span>${esc(x.name)}<br><span class="muted">${fmt(Math.round(x.size / 1024))} KB</span></span>
+        <a class="btn" href="/api/backups/${encodeURIComponent(x.name)}/download">Unduh</a></div>`).join('') || '<p class="empty">Belum ada backup.</p>'}
+    </section>
+    <section class="card"><h2>Ganti password saya</h2>
+      <form id="pass-form"><div class="filters">
+        <label class="f">Password lama<input name="oldPassword" type="password" required></label>
+        <label class="f">Password baru<input name="newPassword" type="password" required minlength="8"></label>
+      </div><button class="btn" type="submit">Ganti password</button></form>
+    </section>`);
+  const roleSel = document.getElementById('user-role');
+  roleSel?.addEventListener('change', () => {
+    document.getElementById('user-sf-wrap').hidden = roleSel.value !== 'sf';
+  });
+  document.getElementById('user-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api('/api/users', { method: 'POST', body: Object.fromEntries(fd.entries()) });
+      state.pesan = 'Akun dibuat.'; state.error = ''; render();
+    } catch (err) { state.error = err.message; render(); }
+  });
+  $app.querySelectorAll('[data-user-aktif]').forEach((btn) => btn.addEventListener('click', async () => {
+    const u = d.users.find((x) => String(x.id) === btn.dataset.userAktif);
+    try {
+      await api('/api/users/' + u.id, { method: 'PUT', body: { name: u.name, role: u.role, sfName: u.sfName, active: btn.dataset.aktif === '1' } });
+      state.pesan = 'Akun diperbarui.'; state.error = ''; render();
+    } catch (err) { state.error = err.message; render(); }
+  }));
+  $app.querySelectorAll('[data-user-reset]').forEach((btn) => btn.addEventListener('click', async () => {
+    const u = d.users.find((x) => String(x.id) === btn.dataset.userReset);
+    const password = prompt(`Password baru untuk @${u.username} (minimal 8 karakter):`);
+    if (!password) return;
+    try {
+      await api('/api/users/' + u.id, { method: 'PUT', body: { name: u.name, role: u.role, sfName: u.sfName, active: u.active, password } });
+      state.pesan = 'Password direset. Sesi lama akun itu dicabut.'; state.error = ''; render();
+    } catch (err) { state.error = err.message; render(); }
+  }));
+  $app.querySelectorAll('[data-user-hapus]').forEach((btn) => btn.addEventListener('click', async () => {
+    if (!confirm('Hapus akun ini?')) return;
+    try {
+      await api('/api/users/' + btn.dataset.userHapus, { method: 'DELETE' });
+      state.pesan = 'Akun dihapus.'; state.error = ''; render();
+    } catch (err) { state.error = err.message; render(); }
+  }));
+  document.getElementById('backup-now')?.addEventListener('click', async () => {
+    try {
+      await api('/api/backups', { method: 'POST' });
+      state.pesan = 'Backup dibuat.'; state.error = ''; render();
+    } catch (err) { state.error = err.message; render(); }
+  });
+  document.getElementById('pass-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api('/api/change-password', { method: 'POST', body: Object.fromEntries(fd.entries()) });
+      state.pesan = 'Password diganti.'; state.error = ''; render();
+    } catch (err) { state.error = err.message; render(); }
+  });
+}
+
+async function render() {
+  if (!state.user) { renderAuth(); return; }
+  try {
+    if (state.view === 'beranda') await viewBeranda();
+    else if (state.view === 'gap') await viewGap();
+    else if (state.view === 'kabupaten') await viewKabupaten();
+    else if (state.view === 'harian') await viewHarian();
+    else if (state.view === 'manfee') await viewManfee();
+    else if (state.view === 'upload') await viewUpload();
+    else if (state.view === 'pengguna' && isSuper()) await viewPengguna();
+    else { state.view = 'beranda'; await viewBeranda(); }
+  } catch (err) {
+    if (/masuk lagi/i.test(err.message)) { state.user = null; renderAuth(); return; }
+    state.error = err.message;
+    renderShell('<div class="card empty">Data tidak bisa dimuat. Coba muat ulang halaman.</div>');
+  }
+}
+(async function boot() {
+  try {
+    const data = await api('/api/bootstrap');
+    state.needsSetup = data.needsSetup;
+    state.user = data.user;
+    if (state.user) await muatSnapshots();
+  } catch (e) {
+    state.error = 'Server tidak terjangkau. Periksa koneksi lalu muat ulang.';
+  }
+  document.getElementById('loading').hidden = true;
+  $app.hidden = false;
+  render();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+})();

@@ -1,0 +1,17 @@
+{
+  "name": "monitoring-bali-timur",
+  "version": "1.0.0",
+  "description": "Website monitoring OA, gap outlet, penjualan harian, dan manfee Bali Timur. Login wajib, upload file master monitoring, snapshot per periode.",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "start:bun": "bun server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "xlsx": "^0.18.5"
+  }
+}

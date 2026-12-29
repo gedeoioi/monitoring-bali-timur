@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="id" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Monitoring Bali Timur</title>
+<meta name="description" content="Monitoring OA, gap outlet, penjualan harian, dan manfee Bali Timur.">
+<meta name="theme-color" content="#b91c1c">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="stylesheet" href="/style.css">
+<script>
+  try {
+    var t = localStorage.getItem('monitoring-tema');
+    if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;
+    else if (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.dataset.theme = 'dark';
+  } catch (e) {}
+</script>
+</head>
+<body>
+<div id="loading" class="loading" role="status">
+  <div class="loading-box">
+    <div class="loading-title">Monitoring Bali Timur</div>
+    <div class="loading-sub">Memuat data…</div>
+  </div>
+</div>
+<div id="app" hidden></div>
+<noscript>Aplikasi ini butuh JavaScript aktif di browser.</noscript>
+<script src="/app.js"></script>
+</body>
+</html>
