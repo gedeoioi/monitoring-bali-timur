@@ -115,6 +115,15 @@ function renderShell(inner) {
   $app.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => {
     state.view = b.dataset.view; state.error = ''; state.pesan = ''; render();
   }));
+  // Navigasi bawah HP bisa digeser; menu aktif digeser ke tengah supaya
+  // selalu terlihat, termasuk menu paling kanan seperti Pengguna.
+  const navBawah = $app.querySelector('.bottomnav');
+  const menuAktif = navBawah?.querySelector('[aria-current="page"]');
+  if (navBawah && menuAktif) {
+    requestAnimationFrame(() => {
+      navBawah.scrollLeft = Math.max(0, menuAktif.offsetLeft - (navBawah.clientWidth - menuAktif.offsetWidth) / 2);
+    });
+  }
   const tema = () => {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
     document.documentElement.dataset.theme = next;
