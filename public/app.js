@@ -13,6 +13,29 @@ const pct = (n) => (Number(n || 0) * 100).toLocaleString('id-ID', { maximumFract
 const ROLE_LABEL = { superadmin: 'Admin Utama', admin: 'Admin', sf: 'SF', viewer: 'Viewer' };
 const isAdmin = () => state.user && ['admin', 'superadmin'].includes(state.user.role);
 const isSuper = () => state.user && state.user.role === 'superadmin';
+// Animasi hanya untuk umpan balik: menu masuk, panel KPI, angka KPI naik,
+// grafik tumbuh. Mati bila perangkat mengatur kurangi gerak.
+const gerakDikurangi = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+let menuTerakhirAnimasi = '';
+function animasiAngkaKpi() {
+  if (gerakDikurangi()) return;
+  const format = { pct: (v) => pct(v), rp: (v) => rp(Math.round(v)), int: (v) => fmt(Math.round(v)) };
+  document.querySelectorAll('[data-count]').forEach((el) => {
+    const tujuan = Number(el.dataset.count) || 0;
+    const akhir = el.dataset.final;
+    const tulis = format[el.dataset.format] || format.int;
+    const mulai = performance.now();
+    const durasi = 800;
+    const langkah = (sekarang) => {
+      const p = Math.min(1, (sekarang - mulai) / durasi);
+      if (p >= 1) { el.textContent = akhir; return; }
+      el.textContent = tulis(tujuan * (1 - Math.pow(1 - p, 3)));
+      requestAnimationFrame(langkah);
+    };
+    el.textContent = tulis(0);
+    requestAnimationFrame(langkah);
+  });
+}
 
 // Alamat aplikasi relatif terhadap lokasi halaman, supaya tetap jalan
 // di root domain maupun di subpath (mis. panel/proxy /monitoring/).
@@ -113,6 +136,9 @@ let userTab = 'accounts';
 try { sidebarCollapsed = localStorage.getItem('monitoring-sidebar') === 'compact'; } catch (_) {}
 function renderShell(inner) {
   const menus = visibleMenus();
+  // Transisi masuk hanya saat pindah menu, bukan setiap filter berubah.
+  const masukMenu = menuTerakhirAnimasi !== state.view;
+  menuTerakhirAnimasi = state.view;
   const navBtn = ([key, label]) => `<button type="button" data-view="${key}" title="${esc(label)}" ${state.view === key ? 'aria-current="page"' : ''}>${ikon(key)}<span class="nav-label">${label}</span></button>`;
   const label = menus.find(([k]) => k === state.view)?.[1] || 'Beranda';
   const initials = esc((state.user.name || 'M').trim().slice(0, 2).toUpperCase());
@@ -133,7 +159,7 @@ function renderShell(inner) {
           <button type="button" class="icon-btn logout-btn" id="keluar-btn" aria-label="Keluar" title="Keluar">${ikon('logout')}<span>Keluar</span></button>
         </div>
       </header>
-      <div class="content">
+      <div class="content${masukMenu ? ' page-enter' : ''}">
       ${state.error ? `<div class="error" role="alert">${esc(state.error)}</div>` : ''}
       ${state.pesan ? `<div class="notice" role="status">${esc(state.pesan)}</div>` : ''}
       ${inner}
@@ -179,6 +205,7 @@ function renderShell(inner) {
   ['keluar-btn', 'keluar-btn-2'].forEach((id) => document.getElementById(id)?.addEventListener('click', keluar));
 }
 function renderAuth() {
+  menuTerakhirAnimasi = '';
   const setup = state.needsSetup;
   $app.innerHTML = `<div class="auth"><div class="auth-card">
     <div class="brand">
@@ -282,24 +309,24 @@ async function viewBeranda() {
       default: return '';
     }
   };
-  const kpi = (key, lab, val, sub, hot) => {
+  const kpi = (key, lab, val, sub, hot, angka, formatAngka) => {
     const terpilih = state.kpiTerpilih === key;
     const metric = { 'oa-sa':'sa','oa-simpati':'simpati','oa-byu':'byu','oa-vf':'vf' }[key];
     const symbol = key === 'manfee' ? 'manfee' : key === 'tier0' ? 'gap' : metric ? 'kabupaten' : 'harian';
-    return `<button type="button" class="kpi kpi-btn${hot ? ' hot' : ''}${terpilih ? ' selected' : ''}" data-kpi="${key}" aria-pressed="${terpilih}" aria-expanded="${terpilih}" aria-controls="kpi-ringkasan" aria-label="${esc(lab)}, tampilkan ringkasan"><span class="kpi-top"><span class="lab">${lab}</span><span class="metric-icon">${ikon(symbol)}</span></span><span class="val">${val}</span>${metric ? progress(t.ratio[metric]) : ''}<span class="sub">${sub}</span></button>`;
+    return `<button type="button" class="kpi kpi-btn${hot ? ' hot' : ''}${terpilih ? ' selected' : ''}" data-kpi="${key}" aria-pressed="${terpilih}" aria-expanded="${terpilih}" aria-controls="kpi-ringkasan" aria-label="${esc(lab)}, tampilkan ringkasan"><span class="kpi-top"><span class="lab">${lab}</span><span class="metric-icon">${ikon(symbol)}</span></span><span class="val" data-count="${angka}" data-format="${formatAngka}" data-final="${esc(val)}">${val}</span>${metric ? progress(t.ratio[metric]) : ''}<span class="sub">${sub}</span></button>`;
   };
-  const gambar = () => {
+  const gambar = (hitungAngka = false) => {
     const isiPanel = panel();
     renderShell(`${freshChips(d.snapshot.freshness, d.snapshot)}
     <div class="kpis dashboard-kpis">
-      ${kpi('oa-sa', 'OA SA All', pct(t.ratio.sa), `${fmt(t.oaSa)} dari ${fmt(t.outlet)} outlet · gap ${fmt(t.gap.sa)}`, true)}
-      ${kpi('oa-simpati', 'OA Simpati', pct(t.ratio.simpati), `${fmt(t.oaSimpati)} outlet · gap ${fmt(t.gap.simpati)}`)}
-      ${kpi('oa-byu', 'OA BYU', pct(t.ratio.byu), `${fmt(t.oaByu)} outlet · gap ${fmt(t.gap.byu)}`)}
-      ${kpi('oa-vf', 'OA VF', pct(t.ratio.vf), `${fmt(t.oaVf)} outlet · gap ${fmt(t.gap.vf)}`)}
-      ${kpi('qty-sa', 'Qty SA MtD', fmt(t.sa), `Simpati ${fmt(t.simpati)} · BYU ${fmt(t.byu)}`)}
-      ${kpi('qty-vf', 'Qty VF MtD', fmt(t.vf), `Cashless OA ${pct(t.ratio.cashless)} · gap ${fmt(t.gap.cashless)}`)}
-      ${kpi('manfee', 'Manfee total', rp(t.manfee.total), `Tanpa omzet ${rp(t.manfee.tanpaOmzet)}`, true)}
-      ${kpi('tier0', 'Tier 0', fmt(t.tier0Perdana + t.tier0Voucher), `Perdana ${fmt(t.tier0Perdana)} · Voucher ${fmt(t.tier0Voucher)}`)}
+      ${kpi('oa-sa', 'OA SA All', pct(t.ratio.sa), `${fmt(t.oaSa)} dari ${fmt(t.outlet)} outlet · gap ${fmt(t.gap.sa)}`, true, t.ratio.sa, 'pct')}
+      ${kpi('oa-simpati', 'OA Simpati', pct(t.ratio.simpati), `${fmt(t.oaSimpati)} outlet · gap ${fmt(t.gap.simpati)}`, false, t.ratio.simpati, 'pct')}
+      ${kpi('oa-byu', 'OA BYU', pct(t.ratio.byu), `${fmt(t.oaByu)} outlet · gap ${fmt(t.gap.byu)}`, false, t.ratio.byu, 'pct')}
+      ${kpi('oa-vf', 'OA VF', pct(t.ratio.vf), `${fmt(t.oaVf)} outlet · gap ${fmt(t.gap.vf)}`, false, t.ratio.vf, 'pct')}
+      ${kpi('qty-sa', 'Qty SA MtD', fmt(t.sa), `Simpati ${fmt(t.simpati)} · BYU ${fmt(t.byu)}`, false, t.sa, 'int')}
+      ${kpi('qty-vf', 'Qty VF MtD', fmt(t.vf), `Cashless OA ${pct(t.ratio.cashless)} · gap ${fmt(t.gap.cashless)}`, false, t.vf, 'int')}
+      ${kpi('manfee', 'Manfee total', rp(t.manfee.total), `Tanpa omzet ${rp(t.manfee.tanpaOmzet)}`, true, t.manfee.total, 'rp')}
+      ${kpi('tier0', 'Tier 0', fmt(t.tier0Perdana + t.tier0Voucher), `Perdana ${fmt(t.tier0Perdana)} · Voucher ${fmt(t.tier0Voucher)}`, false, t.tier0Perdana + t.tier0Voucher, 'int')}
     </div>
     ${isiPanel
       ? `<section class="card kpi-panel" id="kpi-ringkasan" aria-live="polite">${isiPanel}</section>`
@@ -314,10 +341,19 @@ async function viewBeranda() {
         ${d.aksi.map((a) => `<button type="button" class="rowline" data-aksi="${esc(a.kategori)}"><span class="action-name">${ikon('gap')}${esc(a.label)}</span><b class="action-count">${fmt(a.jumlah)} outlet</b>${ikon('arrow')}</button>`).join('')}
       </section>
     </div>`);
+    if (hitungAngka) animasiAngkaKpi();
     $app.querySelectorAll('[data-kpi]').forEach((b) => b.addEventListener('click', () => {
-      state.kpiTerpilih = state.kpiTerpilih === b.dataset.kpi ? '' : b.dataset.kpi;
-      gambar();
-      $app.querySelector(`[data-kpi="${b.dataset.kpi}"]`)?.focus({ preventScroll: true });
+      const tutup = state.kpiTerpilih === b.dataset.kpi;
+      const selesai = () => {
+        state.kpiTerpilih = tutup ? '' : b.dataset.kpi;
+        gambar();
+        $app.querySelector(`[data-kpi="${b.dataset.kpi}"]`)?.focus({ preventScroll: true });
+      };
+      const panelEl = document.getElementById('kpi-ringkasan');
+      if (tutup && panelEl && !gerakDikurangi()) {
+        panelEl.classList.add('panel-closing');
+        setTimeout(selesai, 170);
+      } else selesai();
     }));
     $app.querySelectorAll('[data-kpi-gap]').forEach((b) => b.addEventListener('click', () => {
       state.gap = { ...state.gap, kategori: b.dataset.kpiGap, page: 1 };
@@ -328,7 +364,7 @@ async function viewBeranda() {
       state.view = 'gap'; render();
     }));
   };
-  gambar();
+  gambar(true);
 }
 
 async function viewGap() {
@@ -452,7 +488,7 @@ async function viewHarian() {
     <section class="card daily-chart"><h2>${esc(METRIK.find(([k]) => k === m)[1])}${d.kab ? ' · ' + esc(d.kab) : ' · Bali Timur'}</h2>
       <div class="chart-summary"><div><small>Total periode</small><strong>${fmt(d.totalBaliTimur.total[m])}</strong></div><div><small>Tertinggi per hari</small><strong>${fmt(Math.max(0,...d.tanggal.map(t=>d.totalBaliTimur.perHari[t]?.[m]||0)))}</strong></div></div>
       <div class="chart-scroll"><div class="chart-axis"><span>${fmt(maks)}</span><span>${fmt(Math.round(maks/2))}</span><span>0</span></div><div class="chart" role="group" aria-label="Grafik penjualan harian">
-        ${d.tanggal.map((t) => { const raw=d.totalBaliTimur.perHari[t]; const v = raw?.[m] || 0; const text=raw == null?'Belum ada data':fmt(v); return `<div class="col ${raw == null?'missing':v===0?'zero':''}" tabindex="0" aria-label="${esc(t)}: ${text}" title="${esc(t)}: ${text}"><div class="plot"><i style="height:${v > 0 ? Math.max(1, v / maks * 100) : 0}%"></i></div><span>${Number(t.slice(8))}</span></div>`; }).join('')}
+        ${d.tanggal.map((t, i) => { const raw=d.totalBaliTimur.perHari[t]; const v = raw?.[m] || 0; const text=raw == null?'Belum ada data':fmt(v); return `<div class="col ${raw == null?'missing':v===0?'zero':''}" tabindex="0" aria-label="${esc(t)}: ${text}" title="${esc(t)}: ${text}"><div class="plot"><i style="--i:${i};height:${v > 0 ? Math.max(1, v / maks * 100) : 0}%"></i></div><span>${Number(t.slice(8))}</span></div>`; }).join('')}
       </div></div><p class="chart-legend"><span class="legend-dot"></span> Qty <span class="legend-dash">–</span> Belum ada data <span class="legend-zero">0</span> Nol penjualan</p>
     </section>
     <div class="tablewrap"><table class="daily-table">

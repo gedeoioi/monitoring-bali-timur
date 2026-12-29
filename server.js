@@ -9,7 +9,7 @@ const express = require('express');
 const XLSX = require('xlsx');
 
 const IS_BUN = typeof Bun !== 'undefined';
-const VERSION = '1.0.9';
+const VERSION = '1.1.0';
 function openDatabase(file) {
   if (IS_BUN) {
     const { Database } = require('bun:sqlite');

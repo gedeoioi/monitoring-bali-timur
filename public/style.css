@@ -375,3 +375,64 @@ p.lead{font-size:13px;max-width:95ch;line-height:1.65;margin-bottom:18px}
 .top-actions .tema-btn{padding:0;width:40px;height:40px}
 .top-actions .tema-btn svg{width:20px;height:20px;flex:none}
 @media(min-width:900px){.mobile-more{display:none!important}}
+
+/* Animasi halus 1.1.0: umpan balik pindah menu, panel, dan grafik.
+   Hanya opacity dan transform, tanpa library. Mati di reduced-motion. */
+@keyframes pageIn{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}
+@keyframes riseIn{from{opacity:0;transform:translateY(9px)}to{opacity:1;transform:none}}
+@keyframes panelIn{from{opacity:0;transform:translateY(-5px)}to{opacity:1;transform:none}}
+@keyframes panelOut{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-5px)}}
+@keyframes barIn{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@keyframes chartIn{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+@keyframes donutIn{from{opacity:0;transform:scale(.93) rotate(-7deg)}to{opacity:1;transform:none}}
+@keyframes popIn{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
+@keyframes rowIn{from{opacity:0}to{opacity:1}}
+.content.page-enter{animation:pageIn .22s ease-out backwards}
+.content.page-enter .kpis .kpi{animation:riseIn .34s ease-out backwards}
+.content.page-enter .kpis .kpi:nth-child(2){animation-delay:.03s}
+.content.page-enter .kpis .kpi:nth-child(3){animation-delay:.06s}
+.content.page-enter .kpis .kpi:nth-child(4){animation-delay:.09s}
+.content.page-enter .kpis .kpi:nth-child(5){animation-delay:.12s}
+.content.page-enter .kpis .kpi:nth-child(6){animation-delay:.15s}
+.content.page-enter .kpis .kpi:nth-child(7){animation-delay:.18s}
+.content.page-enter .kpis .kpi:nth-child(8){animation-delay:.21s}
+.content.page-enter>.card,.content.page-enter>.grid2>.card,.content.page-enter>.county-grid>.county-card{animation:riseIn .36s ease-out .05s backwards}
+.gap-cards .outlet-card{animation:riseIn .3s ease-out backwards}
+.gap-cards .outlet-card:nth-child(2){animation-delay:.03s}
+.gap-cards .outlet-card:nth-child(3){animation-delay:.06s}
+.gap-cards .outlet-card:nth-child(4){animation-delay:.09s}
+.gap-cards .outlet-card:nth-child(n+5){animation-delay:.12s}
+.kpi-panel{animation:panelIn .24s ease-out backwards}
+.kpi-panel.panel-closing{animation:panelOut .17s ease-in forwards}
+.kpi-panel .summary-row{animation:panelIn .3s ease-out backwards}
+.kpi-panel .summary-row:nth-child(2){animation-delay:.03s}
+.kpi-panel .summary-row:nth-child(3){animation-delay:.06s}
+.kpi-panel .summary-row:nth-child(4){animation-delay:.09s}
+.kpi-panel .summary-row:nth-child(n+5){animation-delay:.12s}
+.bar i{transform-origin:left center;animation:barIn .7s cubic-bezier(.22,.8,.3,1) backwards}
+.chart .col i{transform-origin:bottom center;animation:chartIn .55s cubic-bezier(.22,.8,.3,1) backwards;animation-delay:calc(var(--i,0)*18ms)}
+.donut{animation:donutIn .65s ease-out backwards}
+.stack-bar{transform-origin:left center;animation:barIn .65s cubic-bezier(.22,.8,.3,1) backwards}
+.composition-row{animation:panelIn .35s ease-out backwards}
+.composition-row:nth-child(2){animation-delay:.05s}
+.composition-row:nth-child(3){animation-delay:.1s}
+.composition-row:nth-child(4){animation-delay:.15s}
+.card table tbody tr{animation:rowIn .28s ease-out backwards}
+.card table tbody tr:nth-child(2){animation-delay:.02s}
+.card table tbody tr:nth-child(3){animation-delay:.04s}
+.card table tbody tr:nth-child(4){animation-delay:.06s}
+.card table tbody tr:nth-child(n+5){animation-delay:.08s}
+.auth-card{animation:riseIn .35s ease-out backwards}
+.mobile-more:not([hidden]){animation:popIn .2s ease-out backwards}
+.sidebar{transition:width .2s ease}
+.sidebar button,.bottomnav button,.mobile-more button,.tabs button,.rowline,.county-button{transition:background .16s,color .16s,transform .13s ease}
+tr.kab-row td{transition:background .16s}
+button.kpi-btn{transition:border-color .16s,background .16s,box-shadow .16s,transform .16s ease}
+@media(hover:hover){
+  button.kpi-btn:hover{transform:translateY(-2px)}
+  .county-button:hover{transform:translateY(-1px)}
+}
+button.kpi-btn:active,.sidebar button:active,.bottomnav button:active,.mobile-more button:active,.tabs button:active,.btn:active{transform:scale(.975)}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-delay:0ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+}
