@@ -6,9 +6,9 @@
 <title>Monitoring Bali Timur</title>
 <meta name="description" content="Monitoring OA, gap outlet, penjualan harian, dan manfee Bali Timur.">
 <meta name="theme-color" content="#b91c1c">
-<link rel="manifest" href="/manifest.webmanifest">
-<link rel="icon" href="/icon-192.png">
-<link rel="stylesheet" href="/style.css">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css?v=1.0.1">
 <script>
   try {
     var t = localStorage.getItem('monitoring-tema');
@@ -21,11 +21,31 @@
 <div id="loading" class="loading" role="status">
   <div class="loading-box">
     <div class="loading-title">Monitoring Bali Timur</div>
-    <div class="loading-sub">Memuat data…</div>
+    <div class="loading-sub" id="loading-sub">Memuat data…</div>
+    <p id="loading-aksi" hidden><button type="button" class="btn primary" onclick="location.reload()">Muat Ulang</button></p>
   </div>
 </div>
 <div id="app" hidden></div>
 <noscript>Aplikasi ini butuh JavaScript aktif di browser.</noscript>
-<script src="/app.js"></script>
+<script>
+  // Server STB bisa lambat per request: beri tanda kemajuan, dan bila
+  // aplikasi tidak juga jalan (app.js gagal termuat / API menggantung),
+  // tampilkan pesan + tombol, jangan berhenti di "Memuat data…" selamanya.
+  (function () {
+    function sub(teks) {
+      var el = document.getElementById('loading-sub');
+      if (el && !window.__mbtBootSelesai) el.textContent = teks;
+    }
+    setTimeout(function () { sub('Masih memuat… server di STB memang bisa lambat, tunggu sebentar.'); }, 4000);
+    setTimeout(function () { sub('Hampir selesai… masih menunggu jawaban server.'); }, 10000);
+    setTimeout(function () {
+      if (window.__mbtBootSelesai) return;
+      sub('Aplikasi belum bisa dimuat. Periksa aplikasi di AzzuraPanel masih jalan, lalu muat ulang.');
+      var aksi = document.getElementById('loading-aksi');
+      if (aksi) aksi.hidden = false;
+    }, 30000);
+  })();
+</script>
+<script src="app.js?v=1.0.1" onerror="document.getElementById('loading-sub').textContent='Kode aplikasi gagal dimuat. Periksa koneksi lalu muat ulang.';document.getElementById('loading-aksi').hidden=false;"></script>
 </body>
 </html>

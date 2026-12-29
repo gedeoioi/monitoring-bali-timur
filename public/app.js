@@ -13,12 +13,29 @@ const ROLE_LABEL = { superadmin: 'Admin Utama', admin: 'Admin', sf: 'SF', viewer
 const isAdmin = () => state.user && ['admin', 'superadmin'].includes(state.user.role);
 const isSuper = () => state.user && state.user.role === 'superadmin';
 
+// Alamat aplikasi relatif terhadap lokasi halaman, supaya tetap jalan
+// di root domain maupun di subpath (mis. panel/proxy /monitoring/).
+const BASE = location.pathname.replace(/[^/]*$/, '');
 async function api(path, opts = {}) {
-  const res = await fetch(path, {
-    method: opts.method || 'GET',
-    headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
-  });
+  const url = BASE + path.replace(/^\//, '');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), opts.timeout || 20000);
+  let res;
+  try {
+    res = await fetch(url, {
+      method: opts.method || 'GET',
+      headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      signal: controller.signal,
+    });
+  } catch (e) {
+    if (e && e.name === 'AbortError') {
+      throw new Error('Server terlalu lama menjawab. Periksa aplikasi di panel masih jalan, lalu coba lagi.');
+    }
+    throw new Error('Server tidak terjangkau. Periksa koneksi dan aplikasi di panel, lalu coba lagi.');
+  } finally {
+    clearTimeout(timer);
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data.ok === false) throw new Error(data.error || 'Permintaan gagal. Coba lagi.');
   return data;
@@ -198,7 +215,7 @@ async function viewGap() {
       <label class="f">Urutkan<select id="f-sort">${opt('potensi', 'Potensi manfee terbesar', g.sort)}${opt('kurang', 'Kurang paling sedikit', g.sort)}</select></label>
       <label class="f full">Cari nama outlet atau ID<input id="f-q" value="${esc(g.q)}" placeholder="Ketik lalu tekan Enter"></label>
     </div>
-    <p><a class="btn" href="/api/gap.csv?${csvParams}">Unduh CSV hasil filter</a></p>
+    <p><a class="btn" href="${BASE}api/gap.csv?${csvParams}">Unduh CSV hasil filter</a></p>
     ${d.rows.length ? d.rows.map((o) => `<article class="outlet-card">
       <div class="nama">${esc(o.nama)}</div>
       <div class="meta">${esc(o.id)} · ${esc(o.kab)} · ${esc(o.kec)} · ${esc(o.sf)} · kunjungan ${esc(o.hari)} (${esc(o.jadwal)})</div>
@@ -406,7 +423,7 @@ async function viewUpload() {
       const bytes = new Uint8Array(buf);
       for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
       state.uploadPreview = await api('/api/upload/preview', {
-        method: 'POST', body: { namaFile: file.name, base64: btoa(binary) },
+        method: 'POST', timeout: 180000, body: { namaFile: file.name, base64: btoa(binary) },
       });
       state.error = ''; render();
     } catch (err) { state.error = err.message; render(); }
@@ -471,7 +488,7 @@ async function viewPengguna() {
       <p class="muted">Otomatis sekali sehari ke data/backup, disimpan ${fmt(b.retentionDays)} hari. File backup berisi seluruh data, simpan di tempat aman.</p>
       <p><button type="button" class="btn primary" id="backup-now">Buat backup sekarang</button></p>
       ${(b.backups || []).map((x) => `<div class="rowline"><span>${esc(x.name)}<br><span class="muted">${fmt(Math.round(x.size / 1024))} KB</span></span>
-        <a class="btn" href="/api/backups/${encodeURIComponent(x.name)}/download">Unduh</a></div>`).join('') || '<p class="empty">Belum ada backup.</p>'}
+        <a class="btn" href="${BASE}api/backups/${encodeURIComponent(x.name)}/download">Unduh</a></div>`).join('') || '<p class="empty">Belum ada backup.</p>'}
     </section>
     <section class="card"><h2>Ganti password saya</h2>
       <form id="pass-form"><div class="filters">
@@ -547,17 +564,34 @@ async function render() {
     renderShell('<div class="card empty">Data tidak bisa dimuat. Coba muat ulang halaman.</div>');
   }
 }
+function bootGagal(pesan) {
+  window.__mbtBootSelesai = true;
+  const loading = document.getElementById('loading');
+  loading.hidden = false;
+  loading.innerHTML = `<div class="loading-box">
+    <div class="loading-title">Monitoring Bali Timur</div>
+    <div class="loading-sub" role="alert">${esc(pesan)}</div>
+    <p><button type="button" class="btn primary" onclick="location.reload()">Muat Ulang</button></p>
+  </div>`;
+}
 (async function boot() {
   try {
-    const data = await api('/api/bootstrap');
+    const data = await api('/api/bootstrap', { timeout: 20000 });
     state.needsSetup = data.needsSetup;
     state.user = data.user;
-    if (state.user) await muatSnapshots();
+    if (state.user && Array.isArray(data.snapshots)) {
+      state.snapshots = data.snapshots;
+      if (!state.snapshotId && data.snapshots.length) state.snapshotId = String(data.snapshots[0].id);
+    } else if (state.user) {
+      await muatSnapshots();
+    }
   } catch (e) {
-    state.error = 'Server tidak terjangkau. Periksa koneksi lalu muat ulang.';
+    bootGagal(e.message || 'Data tidak bisa dimuat. Coba muat ulang halaman.');
+    return;
   }
+  window.__mbtBootSelesai = true;
   document.getElementById('loading').hidden = true;
   $app.hidden = false;
   render();
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register(BASE + 'sw.js').catch(() => {});
 })();

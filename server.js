@@ -9,6 +9,7 @@ const express = require('express');
 const XLSX = require('xlsx');
 
 const IS_BUN = typeof Bun !== 'undefined';
+const VERSION = '1.0.1';
 function openDatabase(file) {
   if (IS_BUN) {
     const { Database } = require('bun:sqlite');
@@ -318,9 +319,18 @@ app.use(express.json({ limit: '40mb' }));
 app.use(express.static(path.join(ROOT, 'public'), {
   setHeaders(res, filePath) {
     if (filePath.endsWith('manifest.webmanifest')) res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
-    if (filePath.endsWith('sw.js')) {
-      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-      res.setHeader('Service-Worker-Allowed', '/');
+    if (filePath.endsWith('sw.js')) res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    // index/sw/manifest selalu revalidasi. app.js/style.css di index.html
+    // memakai query versi (?v=...), jadi boleh di-cache lama dan otomatis
+    // berganti alamat setiap update. Font/ikon tidak berubah, cache lama.
+    const url = (res.req && res.req.url) || '';
+    if (/(index\.html|sw\.js|manifest\.webmanifest)$/.test(filePath)) {
+      res.setHeader('Cache-Control', 'no-cache');
+    } else if (/(app\.js|style\.css)$/.test(filePath) && url.includes('?v=')) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    } else if (/\.(woff2|png)$/.test(filePath)) {
+      res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
+    } else if (/(app\.js|style\.css)$/.test(filePath)) {
       res.setHeader('Cache-Control', 'no-cache');
     }
   },
@@ -361,7 +371,13 @@ function startSession(res, userId) {
 app.get('/api/bootstrap', (req, res) => {
   const userCount = db.prepare('SELECT COUNT(*) c FROM users').get().c;
   const user = currentUser(req);
-  res.json({ ok: true, needsSetup: userCount === 0, user: user ? publicUser(user) : null, version: '1.0.0' });
+  // Snapshot ikut di bootstrap supaya boot cukup satu request API
+  // (di STB tiap request terasa), bukan bootstrap lalu snapshots.
+  const snapshots = user
+    ? db.prepare('SELECT id, periode, label, source, created_by, created_at FROM snapshots ORDER BY periode DESC, id DESC').all()
+      .map((r) => ({ id: r.id, periode: r.periode, label: r.label, source: r.source, createdBy: r.created_by, createdAt: r.created_at }))
+    : [];
+  res.json({ ok: true, needsSetup: userCount === 0, user: user ? publicUser(user) : null, snapshots, version: VERSION });
 });
 app.post('/api/setup', (req, res) => {
   const userCount = db.prepare('SELECT COUNT(*) c FROM users').get().c;
@@ -656,13 +672,28 @@ function tanggalSel(v) {
   return m ? m[0] : tanggalDariLabel(s);
 }
 function parseMaster(buffer, namaFile) {
-  const wb = XLSX.read(buffer, { type: 'buffer', cellDates: true });
+  // Mode dense + tanpa style/formula/html: jauh lebih hemat memori dan
+  // lebih cepat di STB, nilai sel yang dipakai identik dengan mode biasa.
   const wajib = ['DB OUTLET', 'DB ST', 'DB Trx Digipos', 'Omzet', 'Manfee'];
+  const wb = XLSX.read(buffer, {
+    type: 'buffer', cellDates: true, dense: true, sheets: wajib,
+    cellStyles: false, cellFormula: false, cellHTML: false,
+    cellNF: false, cellText: false, sheetStubs: false,
+  });
   const hilang = wajib.filter((s) => !wb.Sheets[s]);
   if (hilang.length) throw new Error(`Sheet wajib tidak ada: ${hilang.join(', ')}. Pastikan file master format yang sama.`);
-  const rows = (name) => XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: null, raw: true });
+  // Tiap sheet dikonversi sekali saja lalu sheet mentahnya dilepas,
+  // supaya memori parse tidak berlipat di perangkat kecil.
+  const rowsCache = new Map();
+  const rows = (name) => {
+    if (!rowsCache.has(name)) {
+      rowsCache.set(name, XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: null, raw: true }));
+      delete wb.Sheets[name];
+    }
+    return rowsCache.get(name);
+  };
   const jumlahBaris = {};
-  for (const name of wb.SheetNames) {
+  for (const name of wajib) {
     jumlahBaris[name] = rows(name).filter((r) => r.some((c) => c !== null && clean(c) !== '')).length;
   }
   // Outlet PJP dari DB OUTLET (data mulai baris 4).
@@ -909,7 +940,7 @@ app.get('/api/backups/:name/download', requireRole('superadmin'), (req, res) => 
   if (!fs.existsSync(file)) return err(res, 404, 'File backup tidak ditemukan.');
   res.download(file, name);
 });
-app.get('/api/health', (req, res) => res.json({ ok: true, app: 'monitoring-bali-timur', version: '1.0.0', runtime: IS_BUN ? 'bun' : 'node' }));
+app.get('/api/health', (req, res) => res.json({ ok: true, app: 'monitoring-bali-timur', version: VERSION, runtime: IS_BUN ? 'bun' : 'node' }));
 
 app.listen(PORT, () => {
   console.log(`Monitoring Bali Timur jalan di port ${PORT} (${IS_BUN ? 'Bun' : 'Node'}), data di ${DATA_DIR}`);
