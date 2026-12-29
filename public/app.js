@@ -331,16 +331,9 @@ async function viewBeranda() {
     ${isiPanel
       ? `<section class="card kpi-panel" id="kpi-ringkasan" aria-live="polite">${isiPanel}</section>`
       : '<p class="kpi-hint">Klik kartu untuk melihat ringkasannya.</p>'}
-    <div class="grid2">
-      <section class="card"><h2>OA Simpati per kabupaten</h2>
-        ${d.perKab.map((k) => `<div class="barlab"><span>${esc(k.label)}</span><b>${pct(k.ratio.simpati)}</b></div>
-          <div class="bar ${barTone(k.ratio.simpati)}"><i style="width:${clampPct(k.ratio.simpati)}%"></i></div>
-          <p class="muted" style="margin:-8px 0 12px">Gap ${fmt(k.gap.simpati)} dari ${fmt(k.outlet)} outlet</p>`).join('') || '<p class="empty">Tidak ada data.</p>'}
-      </section>
-      <section class="card"><h2>Gap terbesar</h2>
-        ${d.aksi.map((a) => `<button type="button" class="rowline" data-aksi="${esc(a.kategori)}"><span class="action-name">${ikon('gap')}${esc(a.label)}</span><b class="action-count">${fmt(a.jumlah)} outlet</b>${ikon('arrow')}</button>`).join('')}
-      </section>
-    </div>`);
+    <section class="card"><h2>Gap terbesar</h2>
+      ${d.aksi.map((a) => `<button type="button" class="rowline" data-aksi="${esc(a.kategori)}"><span class="action-name">${ikon('gap')}${esc(a.label)}</span><b class="action-count">${fmt(a.jumlah)} outlet</b>${ikon('arrow')}</button>`).join('')}
+    </section>`);
     if (hitungAngka) animasiAngkaKpi();
     $app.querySelectorAll('[data-kpi]').forEach((b) => b.addEventListener('click', () => {
       const tutup = state.kpiTerpilih === b.dataset.kpi;
