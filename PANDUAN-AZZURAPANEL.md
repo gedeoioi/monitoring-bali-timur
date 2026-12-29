@@ -78,15 +78,16 @@ WiFi, tampil juga nama dan sandi hotspot darurat (panel bisa dibuka di
 4. Periksa pratinjau validasi: jumlah outlet, tanggal tiap sumber data,
    serial berulang, dan catatan lainnya. Bila label tanggal omzet di file
    belum diganti, koreksi tanggalnya di kolom yang disediakan.
-5. Tekan **Simpan sebagai snapshot**. Beranda, Kejar Gap, Kabupaten & SF,
+5. Tekan **Simpan dan ganti snapshot lama**. Beranda, Kejar Gap, Kabupaten & SF,
    Penjualan Harian, dan Manfee langsung terisi.
 6. Di menu **Pengguna**, Admin Utama membuat akun Admin, SF, dan Viewer.
    Akun SF wajib dipilihkan nama SF-nya supaya hanya melihat data
    outlet miliknya.
 
-Upload file master berikutnya dengan cara yang sama. Setiap upload
-tersimpan sebagai snapshot periode baru dan snapshot lama tetap bisa
-dilihat dari pilihan periode.
+Upload file master berikutnya dengan cara yang sama. Pratinjau tidak
+menghapus apa pun; setelah disimpan, snapshot baru otomatis
+menggantikan snapshot lama sehingga hanya satu snapshot aktif yang
+tersimpan. Akun, rate/threshold, dan backup tidak ikut terhapus.
 
 ## 6. Buka akses dari luar rumah
 

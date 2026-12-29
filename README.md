@@ -2,7 +2,7 @@
 
 Website monitoring penjualan perdana dan voucher: OA dan gap per outlet,
 penjualan harian per kabupaten dan SF, manfee per komponen, dan upload
-file master monitoring dengan riwayat snapshot per periode.
+file master monitoring dengan satu snapshot aktif yang otomatis diganti setiap upload disimpan.
 
 Login wajib. Akun pertama yang dibuat menjadi **Admin Utama**, dan hanya
 Admin Utama yang bisa membuka menu Pengguna serta membuat, mengubah, atau
@@ -13,8 +13,10 @@ tanpa akses pembuatan akun), SF (hanya data outlet miliknya), dan Viewer
 Database mulai **kosong** dan tidak ada data awal di paket ini. Setelah
 Admin Utama dibuat, upload file master monitoring (.xlsx, format 11 sheet)
 di menu **Upload & Riwayat**, periksa pratinjau validasinya, lalu simpan
-sebagai snapshot. Setelah itu semua menu terisi. Upload berikutnya menjadi
-snapshot periode baru tanpa menghapus snapshot lama.
+sebagai snapshot. Setelah itu semua menu terisi. Upload berikutnya yang
+disimpan otomatis menggantikan snapshot lama, jadi hanya satu snapshot
+aktif yang tersimpan; pratinjau yang belum disimpan tidak menghapus apa
+pun, dan akun, rate/threshold, serta backup tidak ikut terhapus.
 
 ## Menjalankan
 
@@ -51,10 +53,11 @@ tidak tereset saat kode diperbarui.
   kolom tanggal dan total seperti sheet laporan di file master, grafik
   mengikuti kabupaten dan metrik terpilih.
 - **Manfee**: rincian per komponen, per kabupaten, per SF, distribusi
-  tier, serta rate dan threshold yang bisa diubah Admin per periode.
+  tier, serta rate dan threshold yang bisa diubah Admin dan dipertahankan
+  saat snapshot diganti.
 - **Upload & Riwayat**: upload file master dengan pratinjau validasi
   sebelum simpan, koreksi tanggal omzet bila label file belum diganti,
-  dan pilihan snapshot periode.
+  dan snapshot aktif yang otomatis diganti saat upload baru disimpan.
 - **Pengguna** (khusus Admin Utama): kelola akun dan role, reset
   password, backup database harian otomatis dengan rotasi 14 hari,
   buat backup sekarang, dan unduh backup.

@@ -3,7 +3,7 @@ const $app = document.getElementById('app');
 const state = {
   user: null, needsSetup: false, view: 'beranda', snapshotId: '',
   snapshots: [], gap: { kategori: 'simpati-belum-oa', kab: '', sf: '', hari: '', q: '', sort: 'potensi', page: 1 },
-  daily: { kab: '', metrik: 'sa' }, kabTerbuka: '', uploadPreview: null, pesan: '', error: '',
+  daily: { kab: '', metrik: 'sa' }, kabTerbuka: '', kpiTerpilih: '', uploadPreview: null, pesan: '', error: '',
 };
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (n) => Number(n || 0).toLocaleString('id-ID');
@@ -167,18 +167,77 @@ async function viewBeranda() {
   if (!adaData()) { renderShell(snapshotPicker() + kosongHtml()); bindKosong(); return; }
   const d = await api('/api/dashboard?' + snapQ());
   const t = d.total;
-  const kpi = (lab, val, sub, hot) => `<div class="kpi${hot ? ' hot' : ''}"><div class="lab">${lab}</div><div class="val">${val}</div><div class="sub">${sub}</div></div>`;
-  renderShell(`${snapshotPicker()}${freshChips(d.snapshot.freshness)}
-    <div class="kpis">
-      ${kpi('OA SA All', pct(t.ratio.sa), `${fmt(t.oaSa)} dari ${fmt(t.outlet)} outlet · gap ${fmt(t.gap.sa)}`, true)}
-      ${kpi('OA Simpati', pct(t.ratio.simpati), `${fmt(t.oaSimpati)} outlet · gap ${fmt(t.gap.simpati)}`)}
-      ${kpi('OA BYU', pct(t.ratio.byu), `${fmt(t.oaByu)} outlet · gap ${fmt(t.gap.byu)}`)}
-      ${kpi('OA VF', pct(t.ratio.vf), `${fmt(t.oaVf)} outlet · gap ${fmt(t.gap.vf)}`)}
-      ${kpi('Qty SA MtD', fmt(t.sa), `Simpati ${fmt(t.simpati)} · BYU ${fmt(t.byu)}`)}
-      ${kpi('Qty VF MtD', fmt(t.vf), `Cashless OA ${pct(t.ratio.cashless)} · gap ${fmt(t.gap.cashless)}`)}
-      ${kpi('Manfee total', rp(t.manfee.total), `Tanpa omzet ${rp(t.manfee.tanpaOmzet)}`, true)}
-      ${kpi('Tier 0', fmt(t.tier0Perdana + t.tier0Voucher), `Perdana ${fmt(t.tier0Perdana)} · Voucher ${fmt(t.tier0Voucher)}`)}
+  const baris = (label, nilai, detail = '') => `<div class="summary-row"><span>${esc(label)}</span><b>${nilai}</b>${detail ? `<span class="summary-detail">${detail}</span>` : ''}</div>`;
+  const tombolGap = (kategori, label) => `<button type="button" class="btn" data-kpi-gap="${esc(kategori)}">${esc(label)}</button>`;
+  const panelOa = (judul, metrik, fieldOa, kategori, labelTombol) => `
+    <h2>${judul}</h2>
+    <p class="lead">${pct(t.ratio[metrik])} · ${fmt(t[fieldOa])} dari ${fmt(t.outlet)} outlet OA · gap ${fmt(t.gap[metrik])} outlet.</p>
+    <div class="summary-rows">
+      ${d.perKab.map((k) => baris(k.label, pct(k.ratio[metrik]), `${fmt(k[fieldOa])} dari ${fmt(k.outlet)} outlet OA · gap ${fmt(k.gap[metrik])}`)).join('')}
     </div>
+    <p class="summary-actions">${tombolGap(kategori, labelTombol)}</p>`;
+  const panel = () => {
+    switch (state.kpiTerpilih) {
+      case 'oa-sa': return panelOa('Ringkasan OA SA All', 'sa', 'oaSa', 'tier0-perdana', 'Lihat Tier 0 perdana di Kejar Gap');
+      case 'oa-simpati': return panelOa('Ringkasan OA Simpati', 'simpati', 'oaSimpati', 'simpati-belum-oa', 'Lihat Simpati belum OA di Kejar Gap');
+      case 'oa-byu': return panelOa('Ringkasan OA BYU', 'byu', 'oaByu', 'byu-belum-oa', 'Lihat BYU belum OA di Kejar Gap');
+      case 'oa-vf': return panelOa('Ringkasan OA VF', 'vf', 'oaVf', 'tier0-voucher', 'Lihat Tier 0 voucher di Kejar Gap');
+      case 'qty-sa': return `
+        <h2>Ringkasan Qty SA MtD</h2>
+        <p class="lead">Total ${fmt(t.sa)} perdana · Simpati ${fmt(t.simpati)} · BYU ${fmt(t.byu)}.</p>
+        <div class="summary-rows">
+          ${d.perKab.map((k) => baris(k.label, fmt(k.sa), `Simpati ${fmt(k.simpati)} · BYU ${fmt(k.byu)}`)).join('')}
+        </div>`;
+      case 'qty-vf': return `
+        <h2>Ringkasan Qty VF MtD</h2>
+        <p class="lead">Total ${fmt(t.vf)} voucher · Cashless OA ${pct(t.ratio.cashless)} (${fmt(t.oaCashless)} dari ${fmt(t.outlet)} outlet) · gap ${fmt(t.gap.cashless)} outlet.</p>
+        <div class="summary-rows">
+          ${d.perKab.map((k) => baris(k.label, fmt(k.vf), `Cashless OA ${pct(k.ratio.cashless)} · gap ${fmt(k.gap.cashless)} dari ${fmt(k.outlet)} outlet`)).join('')}
+        </div>`;
+      case 'manfee': return `
+        <h2>Ringkasan Manfee total</h2>
+        <div class="summary-rows">
+          ${baris('ST Perdana', rp(t.manfee.perdana))}
+          ${baris('ST Voucher', rp(t.manfee.voucher))}
+          ${baris('Outlet Aktif', rp(t.manfee.aktif))}
+          ${baris('Subtotal tanpa omzet', rp(t.manfee.tanpaOmzet))}
+          ${baris('Omzet', rp(t.manfee.omzet))}
+          ${baris('Total termasuk omzet', rp(t.manfee.total))}
+        </div>
+        <h3 class="summary-subtitle">Per kabupaten</h3>
+        <div class="summary-rows">
+          ${d.perKab.map((k) => baris(k.label, rp(k.manfee.total), `Perdana ${rp(k.manfee.perdana)} · Voucher ${rp(k.manfee.voucher)} · Aktif ${rp(k.manfee.aktif)} · Omzet ${rp(k.manfee.omzet)}`)).join('')}
+        </div>`;
+      case 'tier0': return `
+        <h2>Ringkasan Tier 0</h2>
+        <p class="lead">Total ${fmt(t.tier0Perdana + t.tier0Voucher)} outlet · Perdana ${fmt(t.tier0Perdana)} · Voucher ${fmt(t.tier0Voucher)}.</p>
+        <div class="summary-rows">
+          ${d.perKab.map((k) => baris(k.label, fmt(k.tier0Perdana + k.tier0Voucher), `Perdana ${fmt(k.tier0Perdana)} · Voucher ${fmt(k.tier0Voucher)} dari ${fmt(k.outlet)} outlet`)).join('')}
+        </div>
+        <p class="summary-actions">${tombolGap('tier0-perdana', 'Lihat Tier 0 perdana di Kejar Gap')} ${tombolGap('tier0-voucher', 'Lihat Tier 0 voucher di Kejar Gap')}</p>`;
+      default: return '';
+    }
+  };
+  const kpi = (key, lab, val, sub, hot) => {
+    const terpilih = state.kpiTerpilih === key;
+    return `<button type="button" class="kpi kpi-btn${hot ? ' hot' : ''}${terpilih ? ' selected' : ''}" data-kpi="${key}" aria-pressed="${terpilih}" aria-expanded="${terpilih}" aria-controls="kpi-ringkasan" aria-label="${esc(lab)}, tampilkan ringkasan"><span class="lab">${lab}</span><span class="val">${val}</span><span class="sub">${sub}</span></button>`;
+  };
+  const gambar = () => {
+    const isiPanel = panel();
+    renderShell(`${snapshotPicker()}${freshChips(d.snapshot.freshness)}
+    <div class="kpis">
+      ${kpi('oa-sa', 'OA SA All', pct(t.ratio.sa), `${fmt(t.oaSa)} dari ${fmt(t.outlet)} outlet · gap ${fmt(t.gap.sa)}`, true)}
+      ${kpi('oa-simpati', 'OA Simpati', pct(t.ratio.simpati), `${fmt(t.oaSimpati)} outlet · gap ${fmt(t.gap.simpati)}`)}
+      ${kpi('oa-byu', 'OA BYU', pct(t.ratio.byu), `${fmt(t.oaByu)} outlet · gap ${fmt(t.gap.byu)}`)}
+      ${kpi('oa-vf', 'OA VF', pct(t.ratio.vf), `${fmt(t.oaVf)} outlet · gap ${fmt(t.gap.vf)}`)}
+      ${kpi('qty-sa', 'Qty SA MtD', fmt(t.sa), `Simpati ${fmt(t.simpati)} · BYU ${fmt(t.byu)}`)}
+      ${kpi('qty-vf', 'Qty VF MtD', fmt(t.vf), `Cashless OA ${pct(t.ratio.cashless)} · gap ${fmt(t.gap.cashless)}`)}
+      ${kpi('manfee', 'Manfee total', rp(t.manfee.total), `Tanpa omzet ${rp(t.manfee.tanpaOmzet)}`, true)}
+      ${kpi('tier0', 'Tier 0', fmt(t.tier0Perdana + t.tier0Voucher), `Perdana ${fmt(t.tier0Perdana)} · Voucher ${fmt(t.tier0Voucher)}`)}
+    </div>
+    ${isiPanel
+      ? `<section class="card kpi-panel" id="kpi-ringkasan" aria-live="polite">${isiPanel}</section>`
+      : '<p class="kpi-hint">Klik kartu untuk melihat ringkasannya.</p>'}
     <div class="grid2">
       <section class="card"><h2>OA Simpati per kabupaten</h2>
         ${d.perKab.map((k) => `<div class="barlab"><span>${esc(k.label)}</span><b>${pct(k.ratio.simpati)}</b></div>
@@ -189,10 +248,21 @@ async function viewBeranda() {
         ${d.aksi.map((a) => `<button type="button" class="rowline" data-aksi="${esc(a.kategori)}"><span>${esc(a.label)}</span><b>${fmt(a.jumlah)} outlet</b></button>`).join('')}
       </section>
     </div>`);
-  $app.querySelectorAll('[data-aksi]').forEach((b) => b.addEventListener('click', () => {
-    state.gap = { ...state.gap, kategori: b.dataset.aksi, page: 1 };
-    state.view = 'gap'; render();
-  }));
+    $app.querySelectorAll('[data-kpi]').forEach((b) => b.addEventListener('click', () => {
+      state.kpiTerpilih = state.kpiTerpilih === b.dataset.kpi ? '' : b.dataset.kpi;
+      gambar();
+      $app.querySelector(`[data-kpi="${b.dataset.kpi}"]`)?.focus({ preventScroll: true });
+    }));
+    $app.querySelectorAll('[data-kpi-gap]').forEach((b) => b.addEventListener('click', () => {
+      state.gap = { ...state.gap, kategori: b.dataset.kpiGap, page: 1 };
+      state.view = 'gap'; render();
+    }));
+    $app.querySelectorAll('[data-aksi]').forEach((b) => b.addEventListener('click', () => {
+      state.gap = { ...state.gap, kategori: b.dataset.aksi, page: 1 };
+      state.view = 'gap'; render();
+    }));
+  };
+  gambar();
 }
 
 async function viewGap() {
@@ -336,7 +406,7 @@ async function viewManfee() {
       ${tierBaris('Omzet', d.tierLabels.omzet, t.tierOmzet)}
     </section>
     <section class="card"><h2>Rate &amp; threshold periode ini</h2>
-      ${d.canEdit ? '<p class="muted">Diubah Admin, tersimpan untuk snapshot periode ini. Angka manfee langsung dihitung ulang.</p>' : '<p class="muted">Hanya Admin yang bisa mengubah rate dan threshold.</p>'}
+      ${d.canEdit ? '<p class="muted">Diubah Admin dan dipertahankan saat snapshot diganti upload berikutnya. Angka manfee langsung dihitung ulang.</p>' : '<p class="muted">Hanya Admin yang bisa mengubah rate dan threshold.</p>'}
       <form id="settings-form">
         <h3>Rate perdana</h3><div class="rate-grid">
           ${rateInput('perdana_high', 'ge5', 'Tier >=5')}${rateInput('perdana_high', 'ge11', 'Tier >=11')}${rateInput('perdana_high', 'ge21', 'Tier >=21')}${rateInput('perdana_high', 'ge40', 'Tier >=40')}
@@ -377,7 +447,7 @@ async function viewManfee() {
 async function viewUpload() {
   const p = state.uploadPreview;
   renderShell(`<h2 class="page">Upload &amp; Riwayat</h2>
-    <p class="lead">Upload file master monitoring .xlsx format 11 sheet yang sama. Pratinjau validasi tampil dulu, data baru tersimpan setelah kamu menekan simpan, dan snapshot lama tidak dihapus.</p>
+    <p class="lead">Upload file master monitoring .xlsx format 11 sheet yang sama. Pratinjau validasi tampil dulu dan tidak menghapus apa pun. Setelah kamu menekan simpan, snapshot baru menggantikan snapshot lama secara otomatis, jadi hanya satu snapshot aktif yang tersimpan. Akun, rate/threshold, dan backup tidak ikut terhapus.</p>
     <section class="card"><h2>Upload file master</h2>
       <form id="upload-form">
         <label class="f">File master (.xlsx)<input type="file" id="upload-file" accept=".xlsx" required></label>
@@ -402,13 +472,13 @@ async function viewUpload() {
       <form id="save-upload-form">
         <label class="f" style="max-width:280px">Tanggal data omzet (koreksi bila label file belum diganti)
           <input type="date" id="omzet-tanggal" value="${esc(p.freshness.omzet || '')}"></label>
-        <p><button class="btn primary" type="submit">Simpan sebagai snapshot</button>
+        <p><button class="btn primary" type="submit">Simpan dan ganti snapshot lama</button>
         <button class="btn" type="button" id="batal-upload">Batal</button></p>
       </form>
     </section>` : ''}
-    <section class="card"><h2>Riwayat snapshot</h2>
-      ${state.snapshots.length ? state.snapshots.map((s) => `<div class="rowline"><span><b>${esc(s.label)}</b> (${esc(s.periode)})<br><span class="muted">${esc(s.source)} · ${esc(s.createdAt)}</span></span>
-        <button type="button" class="btn" data-pilih-snapshot="${s.id}">${String(s.id) === String(state.snapshotId) ? 'Sedang dilihat' : 'Lihat'}</button></div>`).join('')
+    <section class="card"><h2>Snapshot aktif</h2>
+      ${state.snapshots.length ? state.snapshots.slice(0, 1).map((s) => `<div class="rowline"><span><b>${esc(s.label)}</b> (${esc(s.periode)})<br><span class="muted">${esc(s.source)} · ${esc(s.createdAt)}</span></span>
+        <button type="button" class="btn" data-pilih-snapshot="${s.id}">Sedang aktif</button></div>`).join('')
         : '<p class="empty">Belum ada snapshot. Upload file master pertama di atas.</p>'}
     </section>`);
   document.getElementById('upload-form')?.addEventListener('submit', async (e) => {
@@ -439,7 +509,7 @@ async function viewUpload() {
       state.uploadPreview = null;
       state.snapshotId = String(hasil.snapshotId);
       await muatSnapshots();
-      state.pesan = `Snapshot ${hasil.label} tersimpan.`; state.error = '';
+      state.pesan = `Snapshot ${hasil.label} tersimpan dan menggantikan snapshot lama.`; state.error = '';
       state.view = 'beranda'; render();
     } catch (err) { state.error = err.message; render(); }
   });

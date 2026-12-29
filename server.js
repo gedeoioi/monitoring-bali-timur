@@ -9,7 +9,7 @@ const express = require('express');
 const XLSX = require('xlsx');
 
 const IS_BUN = typeof Bun !== 'undefined';
-const VERSION = '1.0.2';
+const VERSION = '1.0.3';
 function openDatabase(file) {
   if (IS_BUN) {
     const { Database } = require('bun:sqlite');
@@ -835,6 +835,16 @@ app.post('/api/upload/preview', requireRole('admin'), (req, res) => {
     const buffer = Buffer.from(String(req.body?.base64 || ''), 'base64');
     if (!buffer.length) return err(res, 400, 'File kosong atau tidak terbaca.');
     const data = parseMaster(buffer, namaFile);
+    // Rate/threshold hasil edit Admin dipertahankan saat snapshot diganti:
+    // pengaturan dari snapshot aktif dibawa ke data baru sejak pratinjau,
+    // supaya ringkasan pratinjau sama dengan hasil setelah disimpan.
+    const aktif = loadSnapshot(req);
+    if (aktif) {
+      const pengaturan = settingsOf(aktif.data);
+      data.rates = pengaturan.rates;
+      data.thresholds = pengaturan.thresholds;
+      data.validasi.catatan.push('Rate dan threshold dari snapshot aktif dipertahankan; akun dan backup tidak berubah.');
+    }
     const previewId = crypto.randomBytes(16).toString('hex');
     pendingUploads.set(previewId, { data, at: nowMs() });
     for (const [k, v] of pendingUploads) if (nowMs() - v.at > 30 * 60 * 1000) pendingUploads.delete(k);
@@ -862,8 +872,21 @@ app.post('/api/upload/save', requireRole('admin'), (req, res) => {
   }
   const [tahun, bulan] = data.periode.split('-').map(Number);
   const label = `${NAMA_BULAN[bulan]} ${tahun}`;
-  const info = db.prepare('INSERT INTO snapshots (periode, label, source, data, created_by) VALUES (?, ?, ?, ?, ?)')
-    .run(data.periode, label, 'upload', JSON.stringify(data), req.user.username);
+  const dataJson = JSON.stringify(data);
+  let info;
+  try {
+    // Hanya satu snapshot tersimpan: snapshot baru masuk dan semua snapshot
+    // lama dihapus dalam transaksi yang sama. Bila salah satu langkah
+    // gagal, transaksi dibatalkan dan snapshot lama tetap utuh.
+    db.exec('BEGIN IMMEDIATE');
+    info = db.prepare('INSERT INTO snapshots (periode, label, source, data, created_by) VALUES (?, ?, ?, ?, ?)')
+      .run(data.periode, label, 'upload', dataJson, req.user.username);
+    db.prepare('DELETE FROM snapshots WHERE id != ?').run(Number(info.lastInsertRowid));
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch (_) { /* transaksi mungkin belum mulai */ }
+    return err(res, 500, 'Snapshot gagal disimpan, snapshot lama tetap utuh. Coba lagi.');
+  }
   pendingUploads.delete(clean(req.body?.previewId));
   res.json({ ok: true, snapshotId: Number(info.lastInsertRowid), periode: data.periode, label });
 });
