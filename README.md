@@ -67,6 +67,9 @@ tidak tereset saat kode diperbarui.
   aktif, Brevo belum lengkap, atau Admin belum punya email, login tetap
   password saja. Jalan pulih pemilik: `OTP_DISABLED=1` di environment
   variable panel, lalu restart.
+- **Auto logout**: semua user keluar otomatis setelah 30 menit tanpa
+  aktivitas (geser kursor, klik, sentuh, scroll, atau ketik mengulang
+  hitungan), dengan peringatan 1 menit sebelumnya dan tombol tetap masuk.
 - Tema terang/gelap, PWA bisa dipasang di layar utama HP, tanpa memuat
   font atau library dari internet saat aplikasi dibuka.
 

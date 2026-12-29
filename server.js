@@ -9,7 +9,7 @@ const express = require('express');
 const XLSX = require('xlsx');
 
 const IS_BUN = typeof Bun !== 'undefined';
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 function openDatabase(file) {
   if (IS_BUN) {
     const { Database } = require('bun:sqlite');
@@ -43,6 +43,22 @@ const SESSION_SECRET = process.env.SESSION_SECRET || 'ganti-session-secret-ini-d
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT, 'data');
 const TZ = 'Asia/Makassar';
 const KABUPATEN = ['BANGLI', 'GIANYAR', 'KARANGASEM', 'KLUNGKUNG'];
+// Auto logout setelah diam. Bawaan 30 menit dengan peringatan 1 menit
+// sebelumnya. Variabel milidetik hanya untuk pengujian batas pendek;
+// pemakaian normal tidak perlu mengisinya.
+const envMs = (name, fallback) => {
+  const n = parseInt(process.env[name] || '', 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+};
+const SESSION_IDLE_MS = envMs('SESSION_IDLE_TIMEOUT_MS', 30 * 60 * 1000);
+const SESSION_IDLE_WARN_MS = Math.min(
+  envMs('SESSION_IDLE_WARN_MS', 60 * 1000),
+  Math.max(1000, Math.floor(SESSION_IDLE_MS / 2)),
+);
+const sessionIdleConfig = () => ({ timeoutMs: SESSION_IDLE_MS, warnBeforeMs: SESSION_IDLE_WARN_MS });
+const sessionIdleLabel = () => SESSION_IDLE_MS >= 60 * 1000
+  ? `${Math.round(SESSION_IDLE_MS / 60000)} menit`
+  : `${Math.round(SESSION_IDLE_MS / 1000)} detik`;
 
 // ---------- Database ----------
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -60,7 +76,7 @@ CREATE TABLE IF NOT EXISTS users (
   created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
-  expires_at INTEGER NOT NULL);
+  expires_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS snapshots (
   id INTEGER PRIMARY KEY AUTOINCREMENT, periode TEXT NOT NULL, label TEXT NOT NULL DEFAULT '',
   source TEXT NOT NULL DEFAULT 'upload', data TEXT NOT NULL,
@@ -107,6 +123,16 @@ CREATE TABLE IF NOT EXISTS otp_challenges (
   if (!cols.includes('email')) db.exec("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''");
 }
 
+// Migrasi database lama: aktivitas terakhir sesi untuk auto logout.
+// Sesi lama bernilai 0 dan baru mulai dihitung dari aktivitas pertama
+// setelah update, jadi tidak ada logout massal saat versi baru dipasang.
+{
+  const cols = db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name);
+  if (!cols.includes('last_seen_at')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0');
+  }
+}
+
 // ---------- Helper umum ----------
 const clean = (v) => String(v ?? '').trim();
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -118,7 +144,9 @@ function hashPassword(password, salt) {
   return crypto.pbkdf2Sync(password, salt, 120000, 32, 'sha256').toString('hex');
 }
 function tokenHash(token) { return crypto.createHmac('sha256', SESSION_SECRET).update(token).digest('hex'); }
-function err(res, status, message) { return res.status(status).json({ ok: false, error: message }); }
+function err(res, status, message, code) {
+  return res.status(status).json({ ok: false, error: message, ...(code ? { code } : {}) });
+}
 const normKab = (v) => {
   const k = clean(v).toUpperCase().replace(/\s+/g, ' ');
   return k === 'KARANG ASEM' ? 'KARANGASEM' : k;
@@ -465,23 +493,70 @@ app.use(express.static(path.join(ROOT, 'public'), {
   },
 }));
 
-function currentUser(req) {
-  let token = '';
+function sessionToken(req) {
   const auth = req.headers.authorization || '';
-  if (auth.startsWith('Bearer ')) token = auth.slice(7);
-  if (!token && req.headers.cookie) {
+  if (auth.startsWith('Bearer ')) return auth.slice(7);
+  if (req.headers.cookie) {
     const m = req.headers.cookie.match(/(?:^|;\s*)sesi=([^;]+)/);
-    if (m) token = decodeURIComponent(m[1]);
+    if (m) {
+      try { return decodeURIComponent(m[1]); } catch (_) { return m[1]; }
+    }
   }
-  if (!token) return null;
-  return db.prepare(
-    'SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1'
-  ).get(tokenHash(token), nowMs()) || null;
+  return '';
 }
+// Periksa sesi sekaligus batas diamnya. Request API yang sah adalah
+// aktivitas user, jadi last_seen_at diperbarui (ditulis paling sering
+// sekali per detik). Sesi lama hasil migrasi bernilai 0: hitungan baru
+// mulai dari request pertama setelah update. Lewat batas diam, sesi
+// dihapus di server sehingga token lama tidak bisa dipakai lagi.
+function inspectSession(req, { touch = true, forceTouch = false, activityAt = null } = {}) {
+  const token = sessionToken(req);
+  if (!token) return { user: null };
+  const hash = tokenHash(token);
+  const row = db.prepare(
+    `SELECT u.*, s.expires_at AS session_expires_at, s.last_seen_at AS session_last_seen_at
+     FROM sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.token_hash = ? AND u.active = 1`
+  ).get(hash);
+  if (!row) return { user: null };
+  const now = nowMs();
+  if (row.session_expires_at <= now) {
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hash);
+    return { user: null };
+  }
+  const lastSeen = Number(row.session_last_seen_at || 0);
+  // Klien menyinkronkan aktivitas paling sering semenit sekali dan
+  // mengirim waktu aktivitas sebenarnya. Aktivitas yang terjadi sebelum
+  // batas diam tetap sah walau sinkronnya tiba sesudah batas itu.
+  const reported = Number(activityAt);
+  const reportedValid = Number.isFinite(reported) && reported > lastSeen && reported <= now + 5000;
+  const effectiveLastSeen = reportedValid ? Math.min(reported, now) : lastSeen;
+  if (lastSeen > 0 && now - effectiveLastSeen >= SESSION_IDLE_MS) {
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hash);
+    return { user: null, idleExpired: true };
+  }
+  if (touch && (forceTouch || lastSeen === 0 || effectiveLastSeen > lastSeen || now - lastSeen >= 1000)) {
+    const newLastSeen = activityAt == null ? now : effectiveLastSeen;
+    if (newLastSeen > lastSeen) {
+      db.prepare('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?').run(newLastSeen, hash);
+      row.session_last_seen_at = newLastSeen;
+    }
+  }
+  return { user: row, lastSeenAt: Number(row.session_last_seen_at || now) };
+}
+function currentUser(req, options) {
+  return inspectSession(req, options).user;
+}
+const idleExpiredMessage = () =>
+  `Sesi berakhir karena tidak aktif selama ${sessionIdleLabel()}. Silakan masuk lagi.`;
 function requireRole(...roles) {
   return (req, res, next) => {
-    const user = currentUser(req);
-    if (!user) return err(res, 401, 'Silakan masuk lagi.');
+    const { user, idleExpired } = inspectSession(req);
+    if (!user) {
+      return idleExpired
+        ? err(res, 401, idleExpiredMessage(), 'session_idle')
+        : err(res, 401, 'Silakan masuk lagi.');
+    }
     const allowed = roles.includes(user.role) || (user.role === 'superadmin' && roles.includes('admin'));
     if (roles.length && !allowed) return err(res, 403, 'Akun ini tidak bisa membuka menu tersebut.');
     req.user = user;
@@ -491,22 +566,28 @@ function requireRole(...roles) {
 const publicUser = (u) => ({ id: u.id, username: u.username, name: u.name, role: u.role, sfName: u.sf_name, email: u.email || '', active: !!u.active });
 function startSession(res, userId) {
   const token = crypto.randomBytes(32).toString('hex');
-  const expires = nowMs() + 30 * 24 * 3600 * 1000;
-  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(tokenHash(token), userId, expires);
+  const now = nowMs();
+  const expires = now + 30 * 24 * 3600 * 1000;
+  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, last_seen_at) VALUES (?, ?, ?, ?)')
+    .run(tokenHash(token), userId, expires, now);
   res.setHeader('Set-Cookie', `sesi=${encodeURIComponent(token)}; HttpOnly; Path=/; Max-Age=${30 * 24 * 3600}; SameSite=Lax`);
   return token;
 }
 
 app.get('/api/bootstrap', (req, res) => {
   const userCount = db.prepare('SELECT COUNT(*) c FROM users').get().c;
-  const user = currentUser(req);
+  const { user, idleExpired } = inspectSession(req);
   // Snapshot ikut di bootstrap supaya boot cukup satu request API
   // (di STB tiap request terasa), bukan bootstrap lalu snapshots.
   const snapshots = user
     ? db.prepare('SELECT id, periode, label, source, created_by, created_at FROM snapshots ORDER BY periode DESC, id DESC').all()
       .map((r) => ({ id: r.id, periode: r.periode, label: r.label, source: r.source, createdBy: r.created_by, createdAt: r.created_at }))
     : [];
-  res.json({ ok: true, needsSetup: userCount === 0, user: user ? publicUser(user) : null, snapshots, version: VERSION });
+  res.json({
+    ok: true, needsSetup: userCount === 0, user: user ? publicUser(user) : null,
+    snapshots, version: VERSION, sessionIdle: sessionIdleConfig(),
+    ...(idleExpired ? { sessionExpired: true, sessionExpiredMessage: idleExpiredMessage() } : {}),
+  });
 });
 app.post('/api/setup', (req, res) => {
   const userCount = db.prepare('SELECT COUNT(*) c FROM users').get().c;
@@ -522,7 +603,10 @@ app.post('/api/setup', (req, res) => {
   const info = db.prepare('INSERT INTO users (username, name, pass_hash, salt, role, email) VALUES (?, ?, ?, ?, ?, ?)')
     .run(username, name, hashPassword(password, salt), salt, 'superadmin', email);
   startSession(res, Number(info.lastInsertRowid));
-  res.json({ ok: true, user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(Number(info.lastInsertRowid))) });
+  res.json({
+    ok: true, sessionIdle: sessionIdleConfig(),
+    user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(Number(info.lastInsertRowid))),
+  });
 });
 app.post('/api/login', async (req, res) => {
   const username = clean(req.body?.username).toLowerCase();
@@ -548,7 +632,7 @@ app.post('/api/login', async (req, res) => {
   }
   db.prepare('UPDATE users SET failed_attempts = 0, locked_until = 0 WHERE id = ?').run(user.id);
   startSession(res, user.id);
-  res.json({ ok: true, user: publicUser(user) });
+  res.json({ ok: true, user: publicUser(user), sessionIdle: sessionIdleConfig() });
 });
 app.post('/api/login/otp', (req, res) => {
   const token = clean(req.body?.challenge);
@@ -577,7 +661,7 @@ app.post('/api/login/otp', (req, res) => {
   db.prepare('DELETE FROM otp_challenges WHERE token_hash = ?').run(ch.token_hash);
   db.prepare('UPDATE users SET failed_attempts = 0, locked_until = 0 WHERE id = ?').run(user.id);
   startSession(res, user.id);
-  res.json({ ok: true, user: publicUser(user) });
+  res.json({ ok: true, user: publicUser(user), sessionIdle: sessionIdleConfig() });
 });
 app.post('/api/login/otp/resend', async (req, res) => {
   const token = clean(req.body?.challenge);
@@ -605,9 +689,24 @@ app.post('/api/login/otp/resend', async (req, res) => {
     .run(otpCodeHash(user.id, code), nowMs() + 5 * 60 * 1000, nowMs(), ch.token_hash);
   res.json({ ok: true, emailMasked: maskEmail(user.email), resendIn: 60, resendsLeft: 3 - (ch.resends + 1) });
 });
-app.post('/api/logout', requireRole(), (req, res) => {
-  const m = (req.headers.cookie || '').match(/(?:^|;\s*)sesi=([^;]+)/);
-  if (m) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash(decodeURIComponent(m[1])));
+// Klien hanya memanggil ini bila ada aktivitas nyata (geser kursor,
+// klik, sentuh, scroll, ketik) sejak sinkron terakhir, bukan polling
+// latar. Jadi tab yang ditinggal tetap terhitung diam di server.
+app.post('/api/session/activity', (req, res) => {
+  const { user, idleExpired } = inspectSession(req, {
+    forceTouch: true,
+    activityAt: req.body?.activityAt,
+  });
+  if (!user) {
+    return idleExpired
+      ? err(res, 401, idleExpiredMessage(), 'session_idle')
+      : err(res, 401, 'Silakan masuk lagi.');
+  }
+  res.json({ ok: true, sessionIdle: sessionIdleConfig() });
+});
+app.post('/api/logout', (req, res) => {
+  const token = sessionToken(req);
+  if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash(token));
   res.setHeader('Set-Cookie', 'sesi=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax');
   res.json({ ok: true });
 });

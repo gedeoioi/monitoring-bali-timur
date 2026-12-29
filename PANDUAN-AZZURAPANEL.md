@@ -169,6 +169,10 @@ environment variable `OTP_DISABLED=1`, lalu restart aplikasi. Login
 Admin kembali password saja. Setelah masalah Brevo beres, hapus variabel
 itu dan restart lagi untuk mengaktifkan OTP.
 
+Semua user juga keluar otomatis setelah 30 menit tanpa aktivitas,
+dengan peringatan 1 menit sebelumnya. Geser kursor, klik, sentuh,
+scroll, dan ketik mengulang hitungannya.
+
 ## 10. Masalah umum
 
 - **Panel tidak bisa dibuka**: pastikan HP dan STB satu jaringan, coba

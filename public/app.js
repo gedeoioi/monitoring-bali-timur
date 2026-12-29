@@ -5,6 +5,7 @@ const state = {
   snapshots: [], gap: { kategori: 'simpati-belum-oa', kab: '', sf: '', hari: '', q: '', sort: 'potensi', page: 1 },
   daily: { kab: '', metrik: 'sa' }, kabTerbuka: '', kpiTerpilih: '', gapSfPerKab: [], manfeeKab: '',
   uploadPreview: null, pesan: '', error: '', otp: null,
+  sessionIdle: { timeoutMs: 30 * 60 * 1000, warnBeforeMs: 60 * 1000 },
 };
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (n) => Number(n || 0).toLocaleString('id-ID');
@@ -41,6 +42,11 @@ function animasiAngkaKpi() {
 // di root domain maupun di subpath (mis. panel/proxy /monitoring/).
 const BASE = location.pathname.replace(/[^/]*$/, '');
 async function api(path, opts = {}) {
+  // Panggilan API karena tindakan user ikut mengulang hitungan diam.
+  // Bootstrap, login, sinkron aktivitas, dan logout tidak dihitung di sini.
+  if (state.user && !/^\/api\/(bootstrap|login|setup|logout|session\/activity)/.test(path)) {
+    catatAktivitas({ dariApi: true });
+  }
   const url = BASE + path.replace(/^\//, '');
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeout || 20000);
@@ -61,9 +67,216 @@ async function api(path, opts = {}) {
     clearTimeout(timer);
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok || data.ok === false) throw new Error(data.error || 'Permintaan gagal. Coba lagi.');
+  if (!res.ok || data.ok === false) {
+    if (data.code === 'session_idle' && state.user) sesiBerakhir(data.error);
+    throw new Error(data.error || 'Permintaan gagal. Coba lagi.');
+  }
   return data;
 }
+// ---------- Auto logout 30 menit tidak aktif ----------
+// Aktivitas nyata mengulang hitungan di klien dan disinkronkan ke server
+// paling sering semenit sekali (lebih sering hanya bila batas tes pendek).
+// Tidak ada polling latar: tab yang ditinggal tetap terhitung diam, dan
+// server menghapus sesi yang melewati batas walau timer klien tertahan.
+let aktivitasTerakhir = 0;
+let sinkronTerakhir = 0;
+let aktivitasBelumSinkron = false;
+let sinkronBerjalan = false;
+let timerPeringatanSesi = null;
+let timerLogoutSesi = null;
+let timerSinkronSesi = null;
+let timerHitungMundurSesi = null;
+let peringatanSesiTampil = false;
+let sesiSedangBerakhir = false;
+let aktivitasTerakhirDitangani = 0;
+
+function aturKonfigurasiSesi(konfig) {
+  const timeoutMs = Number(konfig?.timeoutMs);
+  const warnBeforeMs = Number(konfig?.warnBeforeMs);
+  if (timeoutMs > 0) state.sessionIdle.timeoutMs = timeoutMs;
+  if (warnBeforeMs > 0) {
+    state.sessionIdle.warnBeforeMs = Math.min(warnBeforeMs, Math.max(1000, state.sessionIdle.timeoutMs / 2));
+  }
+}
+function batasSinkronSesi() {
+  return Math.min(60 * 1000, Math.max(1000, Math.floor(state.sessionIdle.timeoutMs / 3)));
+}
+function hapusPeringatanSesi() {
+  peringatanSesiTampil = false;
+  if (timerHitungMundurSesi) { clearInterval(timerHitungMundurSesi); timerHitungMundurSesi = null; }
+  document.getElementById('peringatan-sesi')?.remove();
+}
+function hentikanPantauSesi() {
+  if (timerPeringatanSesi) { clearTimeout(timerPeringatanSesi); timerPeringatanSesi = null; }
+  if (timerLogoutSesi) { clearTimeout(timerLogoutSesi); timerLogoutSesi = null; }
+  if (timerSinkronSesi) { clearTimeout(timerSinkronSesi); timerSinkronSesi = null; }
+  hapusPeringatanSesi();
+  aktivitasBelumSinkron = false;
+}
+function jadwalkanSesi() {
+  if (!state.user) return;
+  if (timerPeringatanSesi) clearTimeout(timerPeringatanSesi);
+  if (timerLogoutSesi) clearTimeout(timerLogoutSesi);
+  const sisa = state.sessionIdle.timeoutMs - (Date.now() - aktivitasTerakhir);
+  if (sisa <= 0) { sesiBerakhir(); return; }
+  const sampaiPeringatan = sisa - state.sessionIdle.warnBeforeMs;
+  if (sampaiPeringatan <= 0) tampilkanPeringatanSesi();
+  else timerPeringatanSesi = setTimeout(tampilkanPeringatanSesi, sampaiPeringatan);
+  timerLogoutSesi = setTimeout(() => {
+    // Timer bisa bangun lebih awal setelah aktivitas yang di-throttle;
+    // periksa ulang dari aktivitas terakhir sebelum benar-benar keluar.
+    if (Date.now() - aktivitasTerakhir >= state.sessionIdle.timeoutMs) sesiBerakhir();
+    else jadwalkanSesi();
+  }, sisa);
+}
+function jadwalkanSinkronSesi() {
+  if (timerSinkronSesi || !state.user) return;
+  const jeda = Math.max(0, sinkronTerakhir + batasSinkronSesi() - Date.now());
+  timerSinkronSesi = setTimeout(() => {
+    timerSinkronSesi = null;
+    sinkronAktivitasSesi();
+  }, jeda);
+}
+async function sinkronAktivitasSesi(paksa = false) {
+  if (!state.user || sinkronBerjalan) return;
+  if (!paksa && !aktivitasBelumSinkron) return;
+  if (!paksa && Date.now() - sinkronTerakhir < batasSinkronSesi()) {
+    jadwalkanSinkronSesi();
+    return;
+  }
+  if (timerSinkronSesi) { clearTimeout(timerSinkronSesi); timerSinkronSesi = null; }
+  sinkronBerjalan = true;
+  aktivitasBelumSinkron = false;
+  try {
+    const data = await api('/api/session/activity', {
+      method: 'POST', timeout: 10000, body: { activityAt: aktivitasTerakhir },
+    });
+    aturKonfigurasiSesi(data.sessionIdle);
+    sinkronTerakhir = Date.now();
+  } catch (err) {
+    if (!/tidak aktif/i.test(err.message)) aktivitasBelumSinkron = true;
+  } finally {
+    sinkronBerjalan = false;
+  }
+}
+function catatAktivitas({ paksaSinkron = false, dariApi = false, event = null } = {}) {
+  if (!state.user || sesiSedangBerakhir) return;
+  // Gerakan menuju tombol Tetap masuk jangan menghapus peringatan sebelum
+  // kliknya sampai; klik tombol itu sendiri yang mengulang hitungan.
+  if (event?.target?.closest?.('#peringatan-sesi')) return;
+  const sekarang = Date.now();
+  const sedangPeringatan = peringatanSesiTampil;
+  aktivitasTerakhir = sekarang;
+  if (sedangPeringatan) hapusPeringatanSesi();
+  // API itu sendiri sudah memperbarui last_seen_at di server.
+  if (dariApi) {
+    sinkronTerakhir = sekarang;
+    aktivitasBelumSinkron = false;
+  } else {
+    aktivitasBelumSinkron = true;
+  }
+  // Geser kursor dan scroll bisa sangat sering: cukup tangani sedetik
+  // sekali untuk timer, kecuali saat peringatan tampil atau dipaksa.
+  if (paksaSinkron || sedangPeringatan || sekarang - aktivitasTerakhirDitangani >= 1000) {
+    aktivitasTerakhirDitangani = sekarang;
+    // Tab lain memakai cookie sesi yang sama, jadi aktivitas di tab ini
+    // juga mengulang hitungan di tab lain.
+    try { localStorage.setItem('monitoring-aktivitas-terakhir', String(sekarang)); } catch (_) {}
+    jadwalkanSesi();
+    if (!dariApi) sinkronAktivitasSesi(paksaSinkron || sedangPeringatan);
+  }
+}
+function tampilkanPeringatanSesi() {
+  if (!state.user || peringatanSesiTampil) return;
+  const sisa = state.sessionIdle.timeoutMs - (Date.now() - aktivitasTerakhir);
+  if (sisa <= 0) { sesiBerakhir(); return; }
+  peringatanSesiTampil = true;
+  const kotak = document.createElement('div');
+  kotak.id = 'peringatan-sesi';
+  kotak.className = 'session-warning';
+  kotak.setAttribute('role', 'alertdialog');
+  kotak.setAttribute('aria-live', 'assertive');
+  kotak.setAttribute('aria-label', 'Peringatan sesi akan berakhir');
+  kotak.innerHTML = `<div>
+      <b>Sesi akan berakhir</b>
+      <p>Tidak ada aktivitas. Kamu akan keluar dalam <span id="sesi-sisa">${Math.ceil(sisa / 1000)}</span> detik.</p>
+    </div>
+    <button type="button" class="btn primary" id="sesi-tetap-masuk">Tetap masuk</button>`;
+  document.body.appendChild(kotak);
+  document.getElementById('sesi-tetap-masuk')?.addEventListener('click', () => {
+    catatAktivitas({ paksaSinkron: true });
+  });
+  const segarkan = () => {
+    const el = document.getElementById('sesi-sisa');
+    if (!el) return;
+    const detik = Math.max(0, Math.ceil(
+      (state.sessionIdle.timeoutMs - (Date.now() - aktivitasTerakhir)) / 1000,
+    ));
+    el.textContent = String(detik);
+    if (detik <= 0) sesiBerakhir();
+  };
+  segarkan();
+  timerHitungMundurSesi = setInterval(segarkan, 250);
+}
+function mulaiPantauSesi() {
+  if (!state.user) return;
+  sesiSedangBerakhir = false;
+  aktivitasTerakhir = Date.now();
+  sinkronTerakhir = Date.now();
+  aktivitasTerakhirDitangani = Date.now();
+  aktivitasBelumSinkron = false;
+  try { localStorage.setItem('monitoring-aktivitas-terakhir', String(aktivitasTerakhir)); } catch (_) {}
+  hapusPeringatanSesi();
+  jadwalkanSesi();
+}
+async function sesiBerakhir(pesan) {
+  if (sesiSedangBerakhir) return;
+  sesiSedangBerakhir = true;
+  hentikanPantauSesi();
+  const batasMenit = Math.round(state.sessionIdle.timeoutMs / 60000);
+  state.user = null;
+  state.otp = null;
+  state.pesan = '';
+  state.error = pesan || `Sesi berakhir karena tidak aktif selama ${batasMenit} menit. Silakan masuk lagi.`;
+  // Server sudah menghapus sesi yang kedaluwarsa; panggilan ini juga
+  // membersihkan cookie bila timer klien yang lebih dulu mencapai batas.
+  await api('/api/logout', { method: 'POST', timeout: 10000 }).catch(() => {});
+  renderAuth();
+}
+// Peristiwa aktivitas didaftarkan sekali. Scroll memakai capture supaya
+// guliran di dalam tabel/panel juga terhitung.
+['mousemove', 'mousedown', 'click', 'keydown', 'touchstart', 'wheel', 'pointerdown']
+  .forEach((nama) => window.addEventListener(nama, (event) => catatAktivitas({ event }), { passive: true }));
+window.addEventListener('scroll', (event) => catatAktivitas({ event }), { passive: true, capture: true });
+// Kembali ke tab bukan aktivitas yang mengulang hitungan. Cukup periksa:
+// sudah lewat batas berarti langsung ke login, masuk masa peringatan
+// berarti peringatan ditampilkan.
+window.addEventListener('storage', (event) => {
+  if (!state.user || event.key !== 'monitoring-aktivitas-terakhir') return;
+  const waktu = Number(event.newValue);
+  if (waktu > aktivitasTerakhir) {
+    aktivitasTerakhir = waktu;
+    hapusPeringatanSesi();
+    jadwalkanSesi();
+  }
+});
+function periksaSesiSaatKembali() {
+  if (!state.user || document.visibilityState === 'hidden') return;
+  try {
+    const bersama = Number(localStorage.getItem('monitoring-aktivitas-terakhir'));
+    if (bersama > aktivitasTerakhir) aktivitasTerakhir = bersama;
+  } catch (_) {}
+  const diam = Date.now() - aktivitasTerakhir;
+  if (diam >= state.sessionIdle.timeoutMs) sesiBerakhir();
+  else if (diam >= state.sessionIdle.timeoutMs - state.sessionIdle.warnBeforeMs) {
+    tampilkanPeringatanSesi();
+    jadwalkanSesi();
+  }
+}
+document.addEventListener('visibilitychange', periksaSesiSaatKembali);
+window.addEventListener('focus', periksaSesiSaatKembali);
+window.addEventListener('pageshow', periksaSesiSaatKembali);
+
 const snapQ = () => state.snapshotId ? `snapshot=${encodeURIComponent(state.snapshotId)}` : '';
 function tanggalId(iso) {
   if (!iso) return '-';
@@ -201,7 +414,11 @@ function renderShell(inner) {
     });
   };
   ['tema-btn', 'tema-btn-2'].forEach((id) => document.getElementById(id)?.addEventListener('click', tema));
-  const keluar = async () => { await api('/api/logout', { method: 'POST' }).catch(() => {}); state.user = null; state.otp = null; render(); };
+  const keluar = async () => {
+    hentikanPantauSesi();
+    await api('/api/logout', { method: 'POST' }).catch(() => {});
+    state.user = null; state.otp = null; state.error = ''; state.pesan = ''; render();
+  };
   ['keluar-btn', 'keluar-btn-2'].forEach((id) => document.getElementById(id)?.addEventListener('click', keluar));
 }
 let otpTimer = null;
@@ -210,6 +427,7 @@ function hentikanTimerOtp() {
 }
 function renderAuth() {
   menuTerakhirAnimasi = '';
+  if (!state.user) hentikanPantauSesi();
   hentikanTimerOtp();
   const setup = state.needsSetup;
   const otp = state.otp;
@@ -254,7 +472,9 @@ function renderAuth() {
       try {
         const data = await api('/api/login/otp', { method: 'POST', body: { challenge: otp.challenge, code } });
         state.otp = null; state.user = data.user; state.needsSetup = false;
+        aturKonfigurasiSesi(data.sessionIdle);
         await muatSnapshots();
+        mulaiPantauSesi();
         render();
       } catch (err) { state.error = err.message; renderAuth(); }
     });
@@ -294,7 +514,9 @@ function renderAuth() {
         return;
       }
       state.user = data.user; state.needsSetup = false;
+      aturKonfigurasiSesi(data.sessionIdle);
       await muatSnapshots();
+      mulaiPantauSesi();
       render();
     } catch (err) { state.error = err.message; renderAuth(); }
   });
@@ -916,7 +1138,13 @@ async function render() {
     else if (state.view === 'pengguna' && isSuper()) await viewPengguna();
     else { state.view = 'beranda'; await viewBeranda(); }
   } catch (err) {
-    if (/masuk lagi/i.test(err.message)) { state.user = null; renderAuth(); return; }
+    if (/masuk lagi/i.test(err.message)) {
+      hentikanPantauSesi();
+      state.user = null;
+      state.error = err.message;
+      renderAuth();
+      return;
+    }
     state.error = err.message;
     renderShell('<div class="card empty">Data tidak bisa dimuat. Coba muat ulang halaman.</div>');
   }
@@ -936,6 +1164,8 @@ function bootGagal(pesan) {
     const data = await api('/api/bootstrap', { timeout: 20000 });
     state.needsSetup = data.needsSetup;
     state.user = data.user;
+    aturKonfigurasiSesi(data.sessionIdle);
+    if (data.sessionExpired) state.error = data.sessionExpiredMessage || 'Sesi berakhir karena tidak aktif. Silakan masuk lagi.';
     if (state.user && Array.isArray(data.snapshots)) {
       state.snapshots = data.snapshots;
       state.snapshotId = data.snapshots.length ? String(data.snapshots[0].id) : '';
@@ -949,6 +1179,7 @@ function bootGagal(pesan) {
   window.__mbtBootSelesai = true;
   document.getElementById('loading').hidden = true;
   $app.hidden = false;
+  if (state.user) mulaiPantauSesi();
   render();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register(BASE + 'sw.js').catch(() => {});
 })();
