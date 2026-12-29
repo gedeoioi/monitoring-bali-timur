@@ -3,7 +3,8 @@ const $app = document.getElementById('app');
 const state = {
   user: null, needsSetup: false, view: 'beranda', snapshotId: '',
   snapshots: [], gap: { kategori: 'simpati-belum-oa', kab: '', sf: '', hari: '', q: '', sort: 'potensi', page: 1 },
-  daily: { kab: '', metrik: 'sa' }, kabTerbuka: '', kpiTerpilih: '', uploadPreview: null, pesan: '', error: '',
+  daily: { kab: '', metrik: 'sa' }, kabTerbuka: '', kpiTerpilih: '', gapSfPerKab: [],
+  uploadPreview: null, pesan: '', error: '',
 };
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (n) => Number(n || 0).toLocaleString('id-ID');
@@ -284,6 +285,15 @@ async function viewGap() {
   const params = new URLSearchParams({ kategori: g.kategori, kab: g.kab, sf: g.sf, hari: g.hari, q: g.q, sort: g.sort, page: g.page, pageSize: 25 });
   if (state.snapshotId) params.set('snapshot', state.snapshotId);
   const d = await api('/api/gap?' + params);
+  // Dropdown SF menyesuaikan kabupaten terpilih: hanya SF kabupaten itu.
+  const sfPerKab = Array.isArray(d.sfPerKab) && d.sfPerKab.length
+    ? d.sfPerKab : (d.sfList || []).map((sf) => ({ sf, kab: '' }));
+  state.gapSfPerKab = sfPerKab;
+  const sfPilihan = sfPerKab.filter((x) => !g.kab || x.kab === g.kab).map((x) => x.sf);
+  if (g.sf && !sfPilihan.includes(g.sf)) {
+    // SF terpilih bukan dari kabupaten ini: kembali ke Semua SF lalu muat ulang.
+    state.gap.sf = ''; state.gap.page = 1; render(); return;
+  }
   const csvParams = new URLSearchParams(params); csvParams.delete('page'); csvParams.delete('pageSize');
   const opt = (v, label, cur) => `<option value="${esc(v)}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(label)}</option>`;
   renderShell(`${periodeInfo(d.snapshot)}<h2 class="page">Kejar Gap</h2>
@@ -293,7 +303,7 @@ async function viewGap() {
     </div>
     <div class="filters">
       <label class="f">Kabupaten<select id="f-kab">${opt('', 'Semua kabupaten', g.kab)}${['BANGLI', 'GIANYAR', 'KARANGASEM', 'KLUNGKUNG'].map((k) => opt(k, k === 'KARANGASEM' ? 'Karangasem' : k[0] + k.slice(1).toLowerCase(), g.kab)).join('')}</select></label>
-      <label class="f">SF<select id="f-sf">${opt('', 'Semua SF', g.sf)}${d.sfList.map((s) => opt(s, s, g.sf)).join('')}</select></label>
+      <label class="f">SF<select id="f-sf">${opt('', 'Semua SF', g.sf)}${sfPilihan.map((s) => opt(s, s, g.sf)).join('')}</select></label>
       <label class="f">Hari kunjungan<select id="f-hari">${opt('', 'Semua hari', g.hari)}${d.hariList.map((h) => opt(h, h, g.hari)).join('')}</select></label>
       <label class="f">Urutkan<select id="f-sort">${opt('potensi', 'Potensi manfee terbesar', g.sort)}${opt('kurang', 'Kurang paling sedikit', g.sort)}</select></label>
       <label class="f full">Cari nama outlet atau ID<input id="f-q" value="${esc(g.q)}" placeholder="Ketik lalu tekan Enter"></label>
@@ -316,7 +326,16 @@ async function viewGap() {
   const bind = (id, key) => document.getElementById(id)?.addEventListener('change', (e) => {
     state.gap[key] = e.target.value; state.gap.page = 1; render();
   });
-  bind('f-kab', 'kab'); bind('f-sf', 'sf'); bind('f-hari', 'hari'); bind('f-sort', 'sort');
+  document.getElementById('f-kab')?.addEventListener('change', (e) => {
+    state.gap.kab = e.target.value; state.gap.page = 1;
+    // SF terpilih yang bukan dari kabupaten baru kembali ke Semua SF.
+    if (state.gap.sf && state.gap.kab
+      && !state.gapSfPerKab.some((x) => x.sf === state.gap.sf && x.kab === state.gap.kab)) {
+      state.gap.sf = '';
+    }
+    render();
+  });
+  bind('f-sf', 'sf'); bind('f-hari', 'hari'); bind('f-sort', 'sort');
   document.getElementById('f-q')?.addEventListener('change', (e) => { state.gap.q = e.target.value; state.gap.page = 1; render(); });
   document.getElementById('page-prev')?.addEventListener('click', () => { state.gap.page--; render(); });
   document.getElementById('page-next')?.addEventListener('click', () => { state.gap.page++; render(); });
@@ -393,25 +412,11 @@ async function viewManfee() {
   const tierBaris = (judul, labels, counts) => `<h3>${judul}</h3><div class="tablewrap"><table>
     <thead><tr><th>Tier</th>${labels.map((l) => `<th>${esc(l)}</th>`).join('')}</tr></thead>
     <tbody><tr><td>Outlet</td>${counts.map((c) => `<td>${fmt(c)}</td>`).join('')}</tr></tbody></table></div>`;
-  const rateInput = (grup, key, label) => `<label class="f">${label}<input type="number" min="0" step="500" name="rate.${grup}.${key}" value="${esc(d.rates[grup][key])}" ${d.canEdit ? '' : 'disabled'}></label>`;
-  const thInput = (key, label) => `<label class="f">${label}<input name="th.${key}" value="${esc(d.thresholds[key].join(', '))}" ${d.canEdit ? '' : 'disabled'}></label>`;
-  renderShell(`${freshChips(d.snapshot.freshness, d.snapshot)}
-    <h2 class="page">Manfee</h2>
-    <div class="kpis">
-      <div class="kpi hot"><div class="lab">Total termasuk omzet</div><div class="val">${rp(t.manfee.total)}</div><div class="sub">Periode ${esc(d.snapshot.label)}</div></div>
-      <div class="kpi"><div class="lab">Subtotal tanpa omzet</div><div class="val">${rp(t.manfee.tanpaOmzet)}</div><div class="sub">Perdana + voucher + outlet aktif</div></div>
-    </div>
-    <section class="card"><h2>Rincian per komponen</h2>
-      ${komponen.map(([label, v]) => `<div class="barlab"><span>${label}</span><b>${rp(v)}</b></div><div class="bar"><i style="width:${Math.round(v / maks * 100)}%"></i></div>`).join('')}
-    </section>
-    <section class="card"><h2>Per kabupaten</h2><div class="tablewrap"><table>
-      <thead><tr><th>Kabupaten</th><th>Perdana</th><th>Voucher</th><th>Aktif</th><th>Omzet</th><th>Total</th></tr></thead>
-      <tbody>${d.perKab.map((k) => `<tr><td>${esc(k.label)}</td><td>${rp(k.manfee.perdana)}</td><td>${rp(k.manfee.voucher)}</td><td>${rp(k.manfee.aktif)}</td><td>${rp(k.manfee.omzet)}</td><td><b>${rp(k.manfee.total)}</b></td></tr>`).join('')}</tbody>
-    </table></div></section>
-    <section class="card"><h2>Per SF</h2><div class="tablewrap"><table>
-      <thead><tr><th>SF</th><th>Kabupaten</th><th>Outlet</th><th>Perdana</th><th>Voucher</th><th>Aktif</th><th>Omzet</th><th>Total</th></tr></thead>
-      <tbody>${d.perSf.map((s) => `<tr><td>${esc(s.sf)}</td><td>${esc(s.kab)}</td><td>${fmt(s.outlet)}</td><td>${rp(s.manfee.perdana)}</td><td>${rp(s.manfee.voucher)}</td><td>${rp(s.manfee.aktif)}</td><td>${rp(s.manfee.omzet)}</td><td><b>${rp(s.manfee.total)}</b></td></tr>`).join('')}</tbody>
-    </table></div></section>
+  const rateInput = (grup, key, label) => `<label class="f">${label}<input type="number" min="0" step="500" name="rate.${grup}.${key}" value="${esc(d.rates[grup][key])}"></label>`;
+  const thInput = (key, label) => `<label class="f">${label}<input name="th.${key}" value="${esc(d.thresholds[key].join(', '))}"></label>`;
+  // Distribusi tier dan form rate & threshold hanya untuk Admin/Admin Utama;
+  // server pun tidak mengirim rates/thresholds/tierLabels ke SF/Viewer.
+  const adminSection = d.canEdit ? `
     <section class="card"><h2>Distribusi tier</h2>
       ${tierBaris('Perdana (SA)', d.tierLabels.perdana, t.tierPerdana)}
       ${tierBaris('Voucher (VF)', d.tierLabels.voucher, t.tierVoucher)}
@@ -419,7 +424,7 @@ async function viewManfee() {
       ${tierBaris('Omzet', d.tierLabels.omzet, t.tierOmzet)}
     </section>
     <section class="card"><h2>Rate &amp; threshold periode ini</h2>
-      ${d.canEdit ? '<p class="muted">Diubah Admin dan dipertahankan saat snapshot diganti upload berikutnya. Angka manfee langsung dihitung ulang.</p>' : '<p class="muted">Hanya Admin yang bisa mengubah rate dan threshold.</p>'}
+      <p class="muted">Diubah Admin dan dipertahankan saat snapshot diganti upload berikutnya. Angka manfee langsung dihitung ulang.</p>
       <form id="settings-form">
         <h3>Rate perdana</h3><div class="rate-grid">
           ${rateInput('perdana_high', 'ge5', 'Tier >=5')}${rateInput('perdana_high', 'ge11', 'Tier >=11')}${rateInput('perdana_high', 'ge21', 'Tier >=21')}${rateInput('perdana_high', 'ge40', 'Tier >=40')}
@@ -436,9 +441,26 @@ async function viewManfee() {
         <h3>Threshold (pisahkan koma, naik berurutan)</h3><div class="rate-grid">
           ${thInput('perdana_sa', 'Tier perdana dari SA')}${thInput('voucher_vf', 'Tier voucher dari VF')}${thInput('outlet_aktif_trx', 'Outlet aktif dari trx')}
         </div>
-        ${d.canEdit ? '<p><button class="btn primary" type="submit">Simpan rate &amp; threshold</button></p>' : ''}
+        <p><button class="btn primary" type="submit">Simpan rate &amp; threshold</button></p>
       </form>
-    </section>`);
+    </section>` : '';
+  renderShell(`${freshChips(d.snapshot.freshness, d.snapshot)}
+    <h2 class="page">Manfee</h2>
+    <div class="kpis">
+      <div class="kpi hot"><div class="lab">Total termasuk omzet</div><div class="val">${rp(t.manfee.total)}</div><div class="sub">Periode ${esc(d.snapshot.label)}</div></div>
+      <div class="kpi"><div class="lab">Subtotal tanpa omzet</div><div class="val">${rp(t.manfee.tanpaOmzet)}</div><div class="sub">Perdana + voucher + outlet aktif</div></div>
+    </div>
+    <section class="card"><h2>Rincian per komponen</h2>
+      ${komponen.map(([label, v]) => `<div class="barlab"><span>${label}</span><b>${rp(v)}</b></div><div class="bar"><i style="width:${Math.round(v / maks * 100)}%"></i></div>`).join('')}
+    </section>
+    <section class="card"><h2>Per kabupaten</h2><div class="tablewrap"><table>
+      <thead><tr><th>Kabupaten</th><th>Perdana</th><th>Voucher</th><th>Aktif</th><th>Omzet</th><th>Total</th></tr></thead>
+      <tbody>${d.perKab.map((k) => `<tr><td>${esc(k.label)}</td><td>${rp(k.manfee.perdana)}</td><td>${rp(k.manfee.voucher)}</td><td>${rp(k.manfee.aktif)}</td><td>${rp(k.manfee.omzet)}</td><td><b>${rp(k.manfee.total)}</b></td></tr>`).join('')}</tbody>
+    </table></div></section>
+    <section class="card"><h2>Per SF</h2><div class="tablewrap"><table>
+      <thead><tr><th>SF</th><th>Kabupaten</th><th>Outlet</th><th>Perdana</th><th>Voucher</th><th>Aktif</th><th>Omzet</th><th>Total</th></tr></thead>
+      <tbody>${d.perSf.map((s) => `<tr><td>${esc(s.sf)}</td><td>${esc(s.kab)}</td><td>${fmt(s.outlet)}</td><td>${rp(s.manfee.perdana)}</td><td>${rp(s.manfee.voucher)}</td><td>${rp(s.manfee.aktif)}</td><td>${rp(s.manfee.omzet)}</td><td><b>${rp(s.manfee.total)}</b></td></tr>`).join('')}</tbody>
+    </table></div></section>${adminSection}`);
   document.getElementById('settings-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!d.canEdit) return;

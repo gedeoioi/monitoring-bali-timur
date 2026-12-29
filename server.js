@@ -9,7 +9,7 @@ const express = require('express');
 const XLSX = require('xlsx');
 
 const IS_BUN = typeof Bun !== 'undefined';
-const VERSION = '1.0.4';
+const VERSION = '1.0.5';
 function openDatabase(file) {
   if (IS_BUN) {
     const { Database } = require('bun:sqlite');
@@ -483,11 +483,17 @@ app.get('/api/manfee', requireRole(), (req, res) => {
       return { sf: key, kab: contoh ? contoh.kab : '', ...rest };
     })
     .sort((a, b) => b.manfee.total - a.manfee.total);
+  // Rate & threshold hanya untuk Admin/Admin Utama: SF dan Viewer menerima
+  // null, hitungan manfee mereka tetap dihitung server seperti biasa.
+  const canEdit = ['admin', 'superadmin'].includes(req.user.role);
   res.json({
     ok: true, snapshot: snapshotMeta(snap), total: summarize(outlets, ladder), perKab, perSf,
-    rates, thresholds,
-    tierLabels: { perdana: ladder.perdana.labels, voucher: ladder.voucher.labels, aktif: ladder.aktif.labels, omzet: ladder.omzet.labels },
-    canEdit: ['admin','superadmin'].includes(req.user.role),
+    rates: canEdit ? rates : null,
+    thresholds: canEdit ? thresholds : null,
+    tierLabels: canEdit
+      ? { perdana: ladder.perdana.labels, voucher: ladder.voucher.labels, aktif: ladder.aktif.labels, omzet: ladder.omzet.labels }
+      : null,
+    canEdit,
   });
 });
 app.put('/api/settings', requireRole('admin'), (req, res) => {
@@ -562,6 +568,12 @@ app.get('/api/gap', requireRole(), (req, res) => {
   const pageSize = Math.min(100, Math.max(10, parseInt(req.query.pageSize || '25', 10) || 25));
   const page = Math.max(1, parseInt(req.query.page || '1', 10) || 1);
   const sfList = [...new Set(ctx.outlets.map((o) => o.sf))].sort();
+  // Pemetaan SF ke kabupatennya, ter-scope role lewat ctx.outlets, supaya
+  // dropdown SF di Kejar Gap menyesuaikan kabupaten yang dipilih.
+  const sfKab = new Map();
+  for (const o of ctx.outlets) if (o.sf && !sfKab.has(o.sf)) sfKab.set(o.sf, o.kab);
+  const sfPerKab = [...sfKab.entries()].map(([sf, kab]) => ({ sf, kab }))
+    .sort((a, b) => a.sf.localeCompare(b.sf));
   const hariList = [...new Set(ctx.outlets.map((o) => clean(o.hari)).filter(Boolean))];
   const counts = {};
   for (const [key, def] of Object.entries(GAP_KATEGORI)) {
@@ -570,7 +582,7 @@ app.get('/api/gap', requireRole(), (req, res) => {
   res.json({
     ok: true, snapshot: snapshotMeta(ctx.snap), kategori,
     kategoriList: Object.entries(GAP_KATEGORI).map(([key, def]) => ({ key, label: def.label, jumlah: counts[key] })),
-    sfList, hariList, total: rows.length, page, pageSize,
+    sfList, sfPerKab, hariList, total: rows.length, page, pageSize,
     pages: Math.max(1, Math.ceil(rows.length / pageSize)),
     rows: rows.slice((page - 1) * pageSize, page * pageSize),
   });
