@@ -3,7 +3,7 @@ const $app = document.getElementById('app');
 const state = {
   user: null, needsSetup: false, view: 'beranda', snapshotId: '',
   snapshots: [], gap: { kategori: 'simpati-belum-oa', kab: '', sf: '', hari: '', q: '', sort: 'potensi', page: 1 },
-  daily: { kab: '', metrik: 'sa' }, kabTerbuka: '', kpiTerpilih: '', gapSfPerKab: [],
+  daily: { kab: '', metrik: 'sa' }, kabTerbuka: '', kpiTerpilih: '', gapSfPerKab: [], manfeeKab: '',
   uploadPreview: null, pesan: '', error: '',
 };
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -406,7 +406,14 @@ async function viewHarian() {
 async function viewManfee() {
   if (!adaData()) { renderShell(kosongHtml()); bindKosong(); return; }
   const d = await api('/api/manfee?' + snapQ());
-  const t = d.total;
+  // Filter kabupaten dari tabel Per kabupaten: kosong berarti Bali Timur
+  // (semua kabupaten). Pilihan yang tidak ada di snapshot aktif direset.
+  if (state.manfeeKab && !d.perKab.some((k) => k.kab === state.manfeeKab)) state.manfeeKab = '';
+  const kabTerpilih = d.perKab.find((k) => k.kab === state.manfeeKab) || null;
+  const t = kabTerpilih || d.total;
+  const sfTampil = kabTerpilih ? d.perSf.filter((s) => s.kab === kabTerpilih.kab) : d.perSf;
+  const barisKab = (sumber, kode, label, terpilih, kelas) => `<tr class="kab-row${kelas ? ' ' + kelas : ''}${terpilih ? ' selected' : ''}" data-manfee-kab="${esc(kode)}" tabindex="0" role="button" aria-pressed="${terpilih}" title="${kode ? 'Tampilkan hanya ' + esc(label) : 'Tampilkan semua kabupaten'}">
+      <td>${esc(label)}</td><td>${rp(sumber.manfee.perdana)}</td><td>${rp(sumber.manfee.voucher)}</td><td>${rp(sumber.manfee.aktif)}</td><td>${rp(sumber.manfee.omzet)}</td><td><b>${rp(sumber.manfee.total)}</b></td></tr>`;
   const komponen = [['ST Perdana', t.manfee.perdana], ['ST Voucher', t.manfee.voucher], ['Outlet Aktif', t.manfee.aktif], ['Omzet', t.manfee.omzet]];
   const maks = Math.max(1, ...komponen.map(([, v]) => v));
   const tierBaris = (judul, labels, counts) => `<h3>${judul}</h3><div class="tablewrap"><table>
@@ -447,20 +454,29 @@ async function viewManfee() {
   renderShell(`${freshChips(d.snapshot.freshness, d.snapshot)}
     <h2 class="page">Manfee</h2>
     <div class="kpis">
-      <div class="kpi hot"><div class="lab">Total termasuk omzet</div><div class="val">${rp(t.manfee.total)}</div><div class="sub">Periode ${esc(d.snapshot.label)}</div></div>
+      <div class="kpi hot"><div class="lab">Total termasuk omzet</div><div class="val">${rp(t.manfee.total)}</div><div class="sub">${kabTerpilih ? esc(kabTerpilih.label) + ' · ' : 'Bali Timur · '}Periode ${esc(d.snapshot.label)}</div></div>
       <div class="kpi"><div class="lab">Subtotal tanpa omzet</div><div class="val">${rp(t.manfee.tanpaOmzet)}</div><div class="sub">Perdana + voucher + outlet aktif</div></div>
     </div>
     <section class="card"><h2>Rincian per komponen</h2>
       ${komponen.map(([label, v]) => `<div class="barlab"><span>${label}</span><b>${rp(v)}</b></div><div class="bar"><i style="width:${Math.round(v / maks * 100)}%"></i></div>`).join('')}
     </section>
-    <section class="card"><h2>Per kabupaten</h2><div class="tablewrap"><table>
+    <section class="card"><h2>Per kabupaten</h2>
+      <p class="muted">Klik kabupaten untuk menampilkan kabupaten itu saja. Klik Bali Timur untuk menampilkan semua lagi.</p>
+      <div class="tablewrap"><table>
       <thead><tr><th>Kabupaten</th><th>Perdana</th><th>Voucher</th><th>Aktif</th><th>Omzet</th><th>Total</th></tr></thead>
-      <tbody>${d.perKab.map((k) => `<tr><td>${esc(k.label)}</td><td>${rp(k.manfee.perdana)}</td><td>${rp(k.manfee.voucher)}</td><td>${rp(k.manfee.aktif)}</td><td>${rp(k.manfee.omzet)}</td><td><b>${rp(k.manfee.total)}</b></td></tr>`).join('')}</tbody>
+      <tbody>${(kabTerpilih ? [kabTerpilih] : d.perKab).map((k) => barisKab(k, k.kab, k.label, !!kabTerpilih, '')).join('')}${barisKab(d.total, '', 'Bali Timur', !kabTerpilih, 'total')}</tbody>
     </table></div></section>
-    <section class="card"><h2>Per SF</h2><div class="tablewrap"><table>
+    <section class="card"><h2>Per SF${kabTerpilih ? ' · ' + esc(kabTerpilih.label) : ''}</h2><div class="tablewrap"><table>
       <thead><tr><th>SF</th><th>Kabupaten</th><th>Outlet</th><th>Perdana</th><th>Voucher</th><th>Aktif</th><th>Omzet</th><th>Total</th></tr></thead>
-      <tbody>${d.perSf.map((s) => `<tr><td>${esc(s.sf)}</td><td>${esc(s.kab)}</td><td>${fmt(s.outlet)}</td><td>${rp(s.manfee.perdana)}</td><td>${rp(s.manfee.voucher)}</td><td>${rp(s.manfee.aktif)}</td><td>${rp(s.manfee.omzet)}</td><td><b>${rp(s.manfee.total)}</b></td></tr>`).join('')}</tbody>
+      <tbody>${sfTampil.map((s) => `<tr><td>${esc(s.sf)}</td><td>${esc(s.kab)}</td><td>${fmt(s.outlet)}</td><td>${rp(s.manfee.perdana)}</td><td>${rp(s.manfee.voucher)}</td><td>${rp(s.manfee.aktif)}</td><td>${rp(s.manfee.omzet)}</td><td><b>${rp(s.manfee.total)}</b></td></tr>`).join('')}</tbody>
     </table></div></section>${adminSection}`);
+  $app.querySelectorAll('[data-manfee-kab]').forEach((row) => {
+    const pilih = () => { state.manfeeKab = row.dataset.manfeeKab || ''; render(); };
+    row.addEventListener('click', pilih);
+    row.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pilih(); }
+    });
+  });
   document.getElementById('settings-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!d.canEdit) return;

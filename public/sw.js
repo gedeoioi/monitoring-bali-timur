@@ -1,9 +1,9 @@
 // Service worker PWA: hanya cache aset statis. API, data, dan sesi
 // TIDAK pernah di-cache. Nama cache membawa versi aplikasi: setiap
 // update, cache lama dihapus saat service worker baru aktif.
-const CACHE = 'monitoring-statis-v1.0.5';
+const CACHE = 'monitoring-statis-v1.0.6';
 const ASSETS = [
-  '', 'index.html', 'style.css?v=1.0.5', 'app.js?v=1.0.5',
+  '', 'index.html', 'style.css?v=1.0.6', 'app.js?v=1.0.6',
   'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
   'fonts/poppins-400.woff2', 'fonts/poppins-500.woff2',
   'fonts/poppins-600.woff2', 'fonts/poppins-700.woff2',
