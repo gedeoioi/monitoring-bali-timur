@@ -87,34 +87,74 @@ function tombolTema(id, kelas) {
   const label = `Ganti tema, sekarang ${gelap ? 'gelap' : 'terang'}`;
   return `<button type="button" class="tema-btn${kelas ? ' ' + kelas : ''}" id="${id}" aria-label="${label}" title="${label}">${IKON_TEMA}</button>`;
 }
+const ICON_PATH = {
+  beranda:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  gap:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
+  kabupaten:'<path d="M3 21h18M5 21V7l7-4 7 4v14M9 10h.01M15 10h.01M9 14h.01M15 14h.01M10 21v-4h4v4"/>',
+  harian:'<path d="M3 3v18h18M7 15v-4M12 15V6M17 15V9"/>',
+  manfee:'<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M21 10h-6a2 2 0 0 0 0 4h6M16 12h.01"/>',
+  upload:'<path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/>',
+  pengguna:'<circle cx="9" cy="7" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3M16 4a3 3 0 0 1 0 6M21 21v-3a6 6 0 0 0-3-5"/>',
+  logout:'<path d="M10 3H4v18h6M9 12h12m-4-4 4 4-4 4"/>',
+  collapse:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m7-11-3 3 3 3"/>',
+  arrow:'<path d="m9 18 6-6-6-6"/>',
+  more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  check:'<path d="m5 12 4 4L19 6"/>',
+  file:'<path d="M5 3h9l5 5v13H5zM14 3v6h5M8 13h8M8 17h8"/>',
+};
+const ikon = (name) => `<svg class="ui-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATH[name] || ICON_PATH.beranda}</svg>`;
+const brandMark = () => `<span class="brand-mark">${ikon('harian')}</span>`;
+const clampPct = (v) => Math.max(0, Math.min(100, Number(v || 0) * 100));
+const barTone = (v) => v >= 1 ? 'good' : v > 0 ? 'near' : 'accent';
+const progress = (v) => `<span class="bar mini ${barTone(v)}"><i style="width:${clampPct(v)}%"></i></span>`;
+let sidebarCollapsed = false;
+let gapLayout = 'auto';
+let userTab = 'accounts';
+try { sidebarCollapsed = localStorage.getItem('monitoring-sidebar') === 'compact'; } catch (_) {}
 function renderShell(inner) {
   const menus = visibleMenus();
-  const navBtn = ([key, label]) => `<button type="button" data-view="${key}" ${state.view === key ? 'aria-current="page"' : ''}>${label}</button>`;
-  $app.innerHTML = `<div class="shell">
+  const navBtn = ([key, label]) => `<button type="button" data-view="${key}" title="${esc(label)}" ${state.view === key ? 'aria-current="page"' : ''}>${ikon(key)}<span class="nav-label">${label}</span></button>`;
+  const label = menus.find(([k]) => k === state.view)?.[1] || 'Beranda';
+  const initials = esc((state.user.name || 'M').trim().slice(0, 2).toUpperCase());
+  $app.innerHTML = `<div class="shell${sidebarCollapsed ? ' compact' : ''}" data-page="${esc(state.view)}">
     <aside class="sidebar">
-      <div class="brand"><h1>Monitoring Bali Timur</h1><p>${esc(state.user.name)} · ${esc(ROLE_LABEL[state.user.role])}</p></div>
-      ${menus.map(navBtn).join('')}
+      <div class="brand">${brandMark()}<div class="brand-text"><h1>Monitoring</h1><p>Bali Timur</p></div></div>
+      <div class="nav-group"><span class="nav-caption">MONITORING</span>${menus.filter(([k]) => !['upload','pengguna'].includes(k)).map(navBtn).join('')}</div>
+      ${menus.some(([k]) => ['upload','pengguna'].includes(k)) ? `<div class="nav-group"><span class="nav-caption">ADMINISTRASI</span>${menus.filter(([k]) => ['upload','pengguna'].includes(k)).map(navBtn).join('')}</div>` : ''}
       <div class="spacer"></div>
-      ${tombolTema('tema-btn')}
-      <button type="button" id="keluar-btn">Keluar</button>
+      <div class="sidebar-profile"><span class="avatar">${initials}</span><span class="brand-text"><b>${esc(state.user.name)}</b><small>${esc(ROLE_LABEL[state.user.role])}</small></span></div>
     </aside>
     <main class="main">
-      <div class="topbar">
-        <div class="brand"><h1>Monitoring Bali Timur</h1><p>${esc(state.user.name)} · ${esc(ROLE_LABEL[state.user.role])}</p></div>
+      <header class="topbar">
+        <div class="top-title"><button class="icon-btn collapse-btn" type="button" id="sidebar-toggle" aria-label="Ringkas atau buka sidebar" aria-expanded="${!sidebarCollapsed}">${ikon('collapse')}</button>
+        <div><div class="mobile-brand">Monitoring Bali Timur</div><h1>${esc(label)}</h1></div></div>
         <div class="top-actions">
-          ${tombolTema('tema-btn-2', 'icon-btn')}
-          <button type="button" class="icon-btn" id="keluar-btn-2">Keluar</button>
+          ${tombolTema('tema-btn', 'icon-btn')}
+          <button type="button" class="icon-btn logout-btn" id="keluar-btn" aria-label="Keluar" title="Keluar">${ikon('logout')}<span>Keluar</span></button>
         </div>
-      </div>
+      </header>
+      <div class="content">
       ${state.error ? `<div class="error" role="alert">${esc(state.error)}</div>` : ''}
       ${state.pesan ? `<div class="notice" role="status">${esc(state.pesan)}</div>` : ''}
       ${inner}
+      </div>
     </main>
-    <nav class="bottomnav" aria-label="Menu utama">${menus.map(navBtn).join('')}</nav>
+    <nav class="bottomnav" aria-label="Menu utama">${menus.slice(0,4).map(navBtn).join('')}<button type="button" id="mobile-more-toggle" aria-expanded="false" aria-controls="mobile-more" ${menus.slice(4).some(([key])=>key===state.view)?'aria-current="page"':''}>${ikon('more')}<span>Lainnya</span></button></nav>
+    <div class="mobile-more" id="mobile-more" hidden>${menus.slice(4).map(navBtn).join('')}</div>
   </div>`;
   $app.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => {
-    state.view = b.dataset.view; state.error = ''; state.pesan = ''; render();
+    state.view = b.dataset.view; state.error = ''; state.pesan = ''; window.scrollTo(0,0); render();
   }));
+  document.getElementById('sidebar-toggle')?.addEventListener('click', (e) => {
+    sidebarCollapsed = !sidebarCollapsed;
+    $app.querySelector('.shell').classList.toggle('compact', sidebarCollapsed);
+    e.currentTarget.setAttribute('aria-expanded', String(!sidebarCollapsed));
+    try { localStorage.setItem('monitoring-sidebar', sidebarCollapsed ? 'compact' : 'full'); } catch (_) {}
+  });
+  document.getElementById('mobile-more-toggle')?.addEventListener('click',e=>{
+    const panel=document.getElementById('mobile-more');panel.hidden=!panel.hidden;
+    e.currentTarget.setAttribute('aria-expanded',String(!panel.hidden));
+  });
   // Navigasi bawah HP bisa digeser; menu aktif digeser ke tengah supaya
   // selalu terlihat, termasuk menu paling kanan seperti Pengguna.
   const navBawah = $app.querySelector('.bottomnav');
@@ -141,8 +181,9 @@ function renderShell(inner) {
 function renderAuth() {
   const setup = state.needsSetup;
   $app.innerHTML = `<div class="auth"><div class="auth-card">
-    <div class="brand"><h1>Monitoring Bali Timur</h1>
-    <p>${setup ? 'Buat akun Admin Utama pertama untuk mulai.' : 'Masuk untuk melihat monitoring.'}</p></div>
+    <div class="brand">
+    ${brandMark()}<div><h1>Monitoring Bali Timur</h1>
+    <p>${setup ? 'Buat akun Admin Utama pertama untuk mulai.' : 'Masuk untuk melihat monitoring.'}</p></div></div>
     ${state.error ? `<div class="error" role="alert">${esc(state.error)}</div>` : ''}
     <form id="auth-form">
       ${setup ? '<label class="f">Nama<input name="name" autocomplete="name" required></label>' : ''}
@@ -243,12 +284,14 @@ async function viewBeranda() {
   };
   const kpi = (key, lab, val, sub, hot) => {
     const terpilih = state.kpiTerpilih === key;
-    return `<button type="button" class="kpi kpi-btn${hot ? ' hot' : ''}${terpilih ? ' selected' : ''}" data-kpi="${key}" aria-pressed="${terpilih}" aria-expanded="${terpilih}" aria-controls="kpi-ringkasan" aria-label="${esc(lab)}, tampilkan ringkasan"><span class="lab">${lab}</span><span class="val">${val}</span><span class="sub">${sub}</span></button>`;
+    const metric = { 'oa-sa':'sa','oa-simpati':'simpati','oa-byu':'byu','oa-vf':'vf' }[key];
+    const symbol = key === 'manfee' ? 'manfee' : key === 'tier0' ? 'gap' : metric ? 'kabupaten' : 'harian';
+    return `<button type="button" class="kpi kpi-btn${hot ? ' hot' : ''}${terpilih ? ' selected' : ''}" data-kpi="${key}" aria-pressed="${terpilih}" aria-expanded="${terpilih}" aria-controls="kpi-ringkasan" aria-label="${esc(lab)}, tampilkan ringkasan"><span class="kpi-top"><span class="lab">${lab}</span><span class="metric-icon">${ikon(symbol)}</span></span><span class="val">${val}</span>${metric ? progress(t.ratio[metric]) : ''}<span class="sub">${sub}</span></button>`;
   };
   const gambar = () => {
     const isiPanel = panel();
     renderShell(`${freshChips(d.snapshot.freshness, d.snapshot)}
-    <div class="kpis">
+    <div class="kpis dashboard-kpis">
       ${kpi('oa-sa', 'OA SA All', pct(t.ratio.sa), `${fmt(t.oaSa)} dari ${fmt(t.outlet)} outlet · gap ${fmt(t.gap.sa)}`, true)}
       ${kpi('oa-simpati', 'OA Simpati', pct(t.ratio.simpati), `${fmt(t.oaSimpati)} outlet · gap ${fmt(t.gap.simpati)}`)}
       ${kpi('oa-byu', 'OA BYU', pct(t.ratio.byu), `${fmt(t.oaByu)} outlet · gap ${fmt(t.gap.byu)}`)}
@@ -264,11 +307,11 @@ async function viewBeranda() {
     <div class="grid2">
       <section class="card"><h2>OA Simpati per kabupaten</h2>
         ${d.perKab.map((k) => `<div class="barlab"><span>${esc(k.label)}</span><b>${pct(k.ratio.simpati)}</b></div>
-          <div class="bar"><i style="width:${Math.round(k.ratio.simpati * 100)}%"></i></div>
+          <div class="bar ${barTone(k.ratio.simpati)}"><i style="width:${clampPct(k.ratio.simpati)}%"></i></div>
           <p class="muted" style="margin:-8px 0 12px">Gap ${fmt(k.gap.simpati)} dari ${fmt(k.outlet)} outlet</p>`).join('') || '<p class="empty">Tidak ada data.</p>'}
       </section>
       <section class="card"><h2>Daftar aksi terbesar</h2>
-        ${d.aksi.map((a) => `<button type="button" class="rowline" data-aksi="${esc(a.kategori)}"><span>${esc(a.label)}</span><b>${fmt(a.jumlah)} outlet</b></button>`).join('')}
+        ${d.aksi.map((a) => `<button type="button" class="rowline" data-aksi="${esc(a.kategori)}"><span class="action-name">${ikon('gap')}${esc(a.label)}</span><b class="action-count">${fmt(a.jumlah)} outlet</b>${ikon('arrow')}</button>`).join('')}
       </section>
     </div>`);
     $app.querySelectorAll('[data-kpi]').forEach((b) => b.addEventListener('click', () => {
@@ -305,7 +348,7 @@ async function viewGap() {
   }
   const csvParams = new URLSearchParams(params); csvParams.delete('page'); csvParams.delete('pageSize');
   const opt = (v, label, cur) => `<option value="${esc(v)}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(label)}</option>`;
-  renderShell(`${periodeInfo(d.snapshot)}<h2 class="page">Kejar Gap</h2>
+  renderShell(`${periodeInfo(d.snapshot)}
     <p class="lead">${fmt(d.total)} outlet pada kategori ini. Potensi adalah tambahan manfee bila naik ke tier berikut.</p>
     <div class="tabs" role="group" aria-label="Kategori gap">
       ${d.kategoriList.map((k) => `<button type="button" data-kat="${esc(k.key)}" aria-pressed="${k.key === g.kategori}">${esc(k.label)} (${fmt(k.jumlah)})</button>`).join('')}
@@ -317,18 +360,30 @@ async function viewGap() {
       <label class="f">Urutkan<select id="f-sort">${opt('potensi', 'Potensi manfee terbesar', g.sort)}${opt('kurang', 'Kurang paling sedikit', g.sort)}</select></label>
       <label class="f full">Cari nama outlet atau ID<input id="f-q" value="${esc(g.q)}" placeholder="Ketik lalu tekan Enter"></label>
     </div>
-    <p><a class="btn" href="${BASE}api/gap.csv?${csvParams}">Unduh CSV hasil filter</a></p>
+    <div class="list-toolbar"><div class="layout-switch" role="group" aria-label="Tampilan outlet">
+      ${[['auto','Otomatis'],['table','Tabel'],['cards','Kartu']].map(([key, label]) => `<button class="btn" type="button" data-gap-layout="${key}" aria-pressed="${gapLayout === key}">${label}</button>`).join('')}
+      </div><a class="btn" href="${BASE}api/gap.csv?${csvParams}">${ikon('file')} Unduh CSV</a></div>
+    <div class="gap-results" data-layout="${gapLayout}">
+    ${d.rows.length ? `<div class="tablewrap gap-table"><table><thead><tr><th>Outlet / SF</th><th>Simpati</th><th>BYU</th><th>SA</th><th>VF</th><th>Trx</th><th>Omzet status</th><th>Peluang</th></tr></thead><tbody>
+      ${d.rows.map((o) => `<tr><td><b>${esc(o.nama)}</b><small>${esc(o.id)} · ${esc(o.kab)} · ${esc(o.kec)}</small><small>${esc(o.sf)} · ${esc(o.hari)} (${esc(o.jadwal)})</small></td>${['simpati','byu','sa','vf','trx_total','omzet_status'].map(k=>`<td>${fmt(o[k])}</td>`).join('')}<td>${o.peluang ? `<b class="opportunity">${o.peluang.potensi ? rp(o.peluang.potensi) : '–'}</b><small>${esc(o.peluang.jenis)} · kurang ${fmt(o.peluang.kurang)} ke ${esc(o.peluang.label)}</small>` : '–'}</td></tr>`).join('')}
+    </tbody></table></div>` : ''}
+    <div class="gap-cards">
     ${d.rows.length ? d.rows.map((o) => `<article class="outlet-card">
       <div class="nama">${esc(o.nama)}</div>
       <div class="meta">${esc(o.id)} · ${esc(o.kab)} · ${esc(o.kec)} · ${esc(o.sf)} · kunjungan ${esc(o.hari)} (${esc(o.jadwal)})</div>
       <div class="nums"><span>Simpati <b>${fmt(o.simpati)}</b></span><span>BYU <b>${fmt(o.byu)}</b></span><span>SA <b>${fmt(o.sa)}</b></span><span>VF <b>${fmt(o.vf)}</b></span><span>Trx <b>${fmt(o.trx_total)}</b></span><span>Omzet status <b>${fmt(o.omzet_status)}</b></span></div>
       ${o.peluang ? `<div class="peluang">Peluang ${esc(o.peluang.jenis)}: kurang <b>${fmt(o.peluang.kurang)}</b> lagi ke ${esc(o.peluang.label)}${o.peluang.potensi ? `, potensi tambahan <b>${rp(o.peluang.potensi)}</b>` : ''}.</div>` : ''}
-    </article>`).join('') : '<div class="card empty">Tidak ada outlet yang cocok dengan filter ini.</div>'}
+    </article>`).join('') : '<div class="card empty">Tidak ada outlet yang cocok dengan filter ini.</div>'}</div></div>
     <div class="pager">
       <button type="button" class="btn" id="page-prev" ${d.page <= 1 ? 'disabled' : ''}>Sebelumnya</button>
       <span class="muted">Halaman ${fmt(d.page)} dari ${fmt(d.pages)}</span>
       <button type="button" class="btn" id="page-next" ${d.page >= d.pages ? 'disabled' : ''}>Berikutnya</button>
     </div>`);
+  $app.querySelectorAll('[data-gap-layout]').forEach(b=>b.addEventListener('click',()=>{
+    gapLayout=b.dataset.gapLayout;
+    $app.querySelector('.gap-results').dataset.layout=gapLayout;
+    $app.querySelectorAll('[data-gap-layout]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+  }));
   $app.querySelectorAll('[data-kat]').forEach((b) => b.addEventListener('click', () => {
     state.gap.kategori = b.dataset.kat; state.gap.page = 1; render();
   }));
@@ -354,15 +409,15 @@ async function viewKabupaten() {
   if (!adaData()) { renderShell(kosongHtml()); bindKosong(); return; }
   const d = await api('/api/kabupaten-sf?' + snapQ());
   const baris = (x, nama) => `<tr><td>${esc(nama)}</td><td>${fmt(x.outlet)}</td><td>${pct(x.ratio.simpati)}</td><td>${fmt(x.gap.simpati)}</td><td>${pct(x.ratio.byu)}</td><td>${fmt(x.gap.byu)}</td><td>${fmt(x.sa)}</td><td>${fmt(x.vf)}</td><td>${rp(x.manfee.total)}</td></tr>`;
-  renderShell(`${periodeInfo(d.snapshot)}<h2 class="page">Kabupaten &amp; SF</h2>
+  renderShell(`${periodeInfo(d.snapshot)}
     <p class="lead">Klik kabupaten untuk melihat SF-nya, klik nama SF untuk membuka Kejar Gap miliknya.</p>
-    ${d.kabupaten.map((k) => `<section class="card">
-      <button type="button" class="rowline" data-kab="${esc(k.kab)}"><span><b>${esc(k.label)}</b><br><span class="muted">${fmt(k.outlet)} outlet · OA Simpati ${pct(k.ratio.simpati)} · gap ${fmt(k.gap.simpati)}</span></span><b>${rp(k.manfee.total)}</b></button>
+    <div class="county-grid">${d.kabupaten.map((k) => `<section class="card county-card${state.kabTerbuka === k.kab ? ' expanded' : ''}">
+      <button type="button" class="county-button" data-kab="${esc(k.kab)}" aria-expanded="${state.kabTerbuka === k.kab}"><span class="county-top"><span class="metric-icon">${ikon('kabupaten')}</span><b>${esc(k.label)}</b>${ikon('arrow')}</span><span class="county-metrics"><span><small>OA Simpati</small><strong>${pct(k.ratio.simpati)}</strong></span><span><small>Manfee</small><strong>${rp(k.manfee.total)}</strong></span></span>${progress(k.ratio.simpati)}<span class="muted">${fmt(k.outlet)} outlet · Gap ${fmt(k.gap.simpati)} outlet</span></button>
       ${state.kabTerbuka === k.kab ? `<div class="tablewrap" style="margin-top:10px"><table>
         <thead><tr><th>SF</th><th>Outlet</th><th>OA Simpati</th><th>Gap</th><th>OA BYU</th><th>Gap</th><th>Qty SA</th><th>Qty VF</th><th>Manfee</th></tr></thead>
         <tbody>${k.sf.map((s) => baris(s, s.sf)).join('')}</tbody></table></div>
         <p>${k.sf.map((s) => `<button type="button" class="btn" data-sf-gap="${esc(s.sf)}" data-kab-gap="${esc(k.kab)}" style="margin:0 6px 6px 0">Gap ${esc(s.sf)}</button>`).join('')}</p>` : ''}
-    </section>`).join('') || '<div class="card empty">Tidak ada data.</div>'}`);
+    </section>`).join('') || '<div class="card empty">Tidak ada data.</div>'}</div>`);
   $app.querySelectorAll('[data-kab]').forEach((b) => b.addEventListener('click', () => {
     state.kabTerbuka = state.kabTerbuka === b.dataset.kab ? '' : b.dataset.kab; render();
   }));
@@ -382,8 +437,8 @@ async function viewHarian() {
   const m = state.daily.metrik;
   const maks = Math.max(1, ...d.tanggal.map((t) => d.totalBaliTimur.perHari[t]?.[m] || 0));
   const sel = (v) => v === null || v === undefined ? '–' : fmt(v[m]);
-  const barisTabel = (nama, perHari, total, kelas) => `<tr class="${kelas || ''}"><td>${esc(nama)}</td>${d.tanggal.map((t) => `<td>${sel(perHari[t])}</td>`).join('')}<td>${fmt(total[m])}</td></tr>`;
-  renderShell(`${periodeInfo(d.snapshot)}<h2 class="page">Penjualan Harian</h2>
+  const barisTabel = (nama, perHari, total, kelas) => `<tr class="${kelas || ''}"><td>${esc(nama)}</td>${d.tanggal.map((t) => `<td class="${perHari[t] == null ? 'no-data' : Number(perHari[t][m]) === 0 ? 'zero-data' : 'positive-data'}">${sel(perHari[t])}</td>`).join('')}<td>${fmt(total[m])}</td></tr>`;
+  renderShell(`${periodeInfo(d.snapshot)}
     <p class="lead">Filter per kabupaten, baris per nama SF seperti sheet Penjualan Harian di Excel. Hari tanpa data tampil tanda –.</p>
     <div class="filters">
       <label class="f">Kabupaten<select id="d-kab">
@@ -394,10 +449,11 @@ async function viewHarian() {
         ${METRIK.map(([key, label]) => `<option value="${key}" ${m === key ? 'selected' : ''}>${label}</option>`).join('')}
       </select></label>
     </div>
-    <section class="card"><h2>${esc(METRIK.find(([k]) => k === m)[1])}${d.kab ? ' · ' + esc(d.kab) : ' · Bali Timur'}</h2>
-      <div class="chart" role="img" aria-label="Grafik penjualan harian">
-        ${d.tanggal.map((t) => { const v = d.totalBaliTimur.perHari[t]?.[m] || 0; return `<div class="col" title="${esc(t)}: ${fmt(v)}"><i style="height:${Math.max(2, Math.round(v / maks * 100))}%"></i><span>${Number(t.slice(8))}</span></div>`; }).join('')}
-      </div>
+    <section class="card daily-chart"><h2>${esc(METRIK.find(([k]) => k === m)[1])}${d.kab ? ' · ' + esc(d.kab) : ' · Bali Timur'}</h2>
+      <div class="chart-summary"><div><small>Total periode</small><strong>${fmt(d.totalBaliTimur.total[m])}</strong></div><div><small>Tertinggi per hari</small><strong>${fmt(Math.max(0,...d.tanggal.map(t=>d.totalBaliTimur.perHari[t]?.[m]||0)))}</strong></div></div>
+      <div class="chart-scroll"><div class="chart-axis"><span>${fmt(maks)}</span><span>${fmt(Math.round(maks/2))}</span><span>0</span></div><div class="chart" role="group" aria-label="Grafik penjualan harian">
+        ${d.tanggal.map((t) => { const raw=d.totalBaliTimur.perHari[t]; const v = raw?.[m] || 0; const text=raw == null?'Belum ada data':fmt(v); return `<div class="col ${raw == null?'missing':v===0?'zero':''}" tabindex="0" aria-label="${esc(t)}: ${text}" title="${esc(t)}: ${text}"><div class="plot"><i style="height:${v > 0 ? Math.max(1, v / maks * 100) : 0}%"></i></div><span>${Number(t.slice(8))}</span></div>`; }).join('')}
+      </div></div><p class="chart-legend"><span class="legend-dot"></span> Qty <span class="legend-dash">–</span> Belum ada data <span class="legend-zero">0</span> Nol penjualan</p>
     </section>
     <div class="tablewrap"><table class="daily-table">
       <thead><tr><th>Nama SF</th>${d.tanggal.map((t) => `<th>${Number(t.slice(8))}</th>`).join('')}<th>TOTAL</th></tr></thead>
@@ -424,7 +480,10 @@ async function viewManfee() {
   const barisKab = (sumber, kode, label, terpilih, kelas) => `<tr class="kab-row${kelas ? ' ' + kelas : ''}${terpilih ? ' selected' : ''}" data-manfee-kab="${esc(kode)}" tabindex="0" role="button" aria-pressed="${terpilih}" title="${kode ? 'Tampilkan hanya ' + esc(label) : 'Tampilkan semua kabupaten'}">
       <td>${esc(label)}</td><td>${rp(sumber.manfee.perdana)}</td><td>${rp(sumber.manfee.voucher)}</td><td>${rp(sumber.manfee.aktif)}</td><td>${rp(sumber.manfee.omzet)}</td><td><b>${rp(sumber.manfee.total)}</b></td></tr>`;
   const komponen = [['ST Perdana', t.manfee.perdana], ['ST Voucher', t.manfee.voucher], ['Outlet Aktif', t.manfee.aktif], ['Omzet', t.manfee.omzet]];
-  const maks = Math.max(1, ...komponen.map(([, v]) => v));
+  const palette = ['#dc2626','#2583d5','#15966a','#d97706'];
+  const sum = komponen.reduce((a,[,v])=>a+Math.max(0,Number(v)||0),0);
+  let offset=0;
+  const segments=komponen.map(([,v],i)=>{const start=offset; offset+=sum?Math.max(0,Number(v)||0)/sum*100:0;return `${palette[i]} ${start}% ${offset}%`;}).join(',');
   const tierBaris = (judul, labels, counts) => `<h3>${judul}</h3><div class="tablewrap"><table>
     <thead><tr><th>Tier</th>${labels.map((l) => `<th>${esc(l)}</th>`).join('')}</tr></thead>
     <tbody><tr><td>Outlet</td>${counts.map((c) => `<td>${fmt(c)}</td>`).join('')}</tr></tbody></table></div>`;
@@ -461,14 +520,16 @@ async function viewManfee() {
       </form>
     </section>` : '';
   renderShell(`${freshChips(d.snapshot.freshness, d.snapshot)}
-    <h2 class="page">Manfee</h2>
+    
     <div class="kpis">
       <div class="kpi hot"><div class="lab">Total termasuk omzet</div><div class="val">${rp(t.manfee.total)}</div><div class="sub">${kabTerpilih ? esc(kabTerpilih.label) + ' · ' : 'Bali Timur · '}Periode ${esc(d.snapshot.label)}</div></div>
       <div class="kpi"><div class="lab">Subtotal tanpa omzet</div><div class="val">${rp(t.manfee.tanpaOmzet)}</div><div class="sub">Perdana + voucher + outlet aktif</div></div>
     </div>
     <section class="card"><h2>Rincian per komponen</h2>
-      ${komponen.map(([label, v]) => `<div class="barlab"><span>${label}</span><b>${rp(v)}</b></div><div class="bar"><i style="width:${Math.round(v / maks * 100)}%"></i></div>`).join('')}
+      <div class="composition"><div class="donut" style="--segments:${sum ? segments : 'var(--surface2) 0% 100%'}" role="img" aria-label="Komposisi Manfee"><div><small>Total</small><b>${rp(t.manfee.total)}</b></div></div>
+      <div class="composition-legend">${komponen.map(([label,v],i)=>`<div class="composition-row"><span class="swatch" style="background:${palette[i]}"></span><span>${label}</span><b>${rp(v)}</b><small>${sum ? (v/sum*100).toLocaleString('id-ID',{maximumFractionDigits:1}) : 0}%</small></div>`).join('')}</div></div>
     </section>
+    <section class="card"><h2>Kontribusi Manfee per kabupaten</h2><div class="county-manfee">${d.perKab.map(k=>`<div><div class="barlab"><b>${esc(k.label)}</b><b>${rp(k.manfee.total)}</b></div><div class="stack-track"><div class="stack-bar" style="width:${Math.max(0,Math.min(100,k.manfee.total/Math.max(1,...d.perKab.map(x=>x.manfee.total))*100))}%">${['perdana','voucher','aktif','omzet'].map((key,i)=>`<i title="${key}: ${rp(k.manfee[key])}" style="width:${k.manfee.total?Math.max(0,k.manfee[key]/k.manfee.total*100):0}%;background:${palette[i]}"></i>`).join('')}</div></div></div>`).join('')}</div></section>
     <section class="card"><h2>Per kabupaten</h2>
       <p class="muted">Klik kabupaten untuk menampilkan kabupaten itu saja. Klik Bali Timur untuk menampilkan semua lagi.</p>
       <div class="tablewrap"><table>
@@ -506,11 +567,11 @@ async function viewManfee() {
 
 async function viewUpload() {
   const p = state.uploadPreview;
-  renderShell(`<h2 class="page">Upload &amp; Riwayat</h2>
+  renderShell(`
     <p class="lead">Upload file master monitoring .xlsx format 11 sheet yang sama. Pratinjau validasi tampil dulu dan tidak menghapus apa pun. Setelah kamu menekan simpan, snapshot baru menggantikan snapshot lama secara otomatis, jadi hanya satu snapshot aktif yang tersimpan. Akun, rate/threshold, dan backup tidak ikut terhapus.</p>
     <section class="card"><h2>Upload file master</h2>
       <form id="upload-form">
-        <label class="f">File master (.xlsx)<input type="file" id="upload-file" accept=".xlsx" required></label>
+        <label class="dropzone" id="dropzone">${ikon('upload')}<strong>Pilih atau seret file Excel</strong><span>File master monitoring (.xlsx) · 11 sheet</span><input type="file" id="upload-file" accept=".xlsx" required><span id="file-name" role="status"></span></label>
         <p><button class="btn primary" type="submit">Baca &amp; pratinjau</button></p>
       </form>
       <div id="upload-status" class="muted" role="status"></div>
@@ -541,6 +602,12 @@ async function viewUpload() {
         <span class="badge">Sedang aktif</span></div>`).join('')
         : '<p class="empty">Belum ada snapshot. Upload file master pertama di atas.</p>'}
     </section>`);
+  const fileInput=document.getElementById('upload-file'), drop=document.getElementById('dropzone');
+  const showFile=()=>{document.getElementById('file-name').textContent=fileInput.files[0]?.name || '';};
+  fileInput?.addEventListener('change',showFile);
+  drop?.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('dragover');});
+  drop?.addEventListener('dragleave',()=>drop.classList.remove('dragover'));
+  drop?.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('dragover');const file=e.dataTransfer.files[0];if(!file)return;if(!/\.xlsx$/i.test(file.name)){document.getElementById('upload-status').textContent='Pilih file .xlsx.';return;}const dt=new DataTransfer();dt.items.add(file);fileInput.files=dt.files;showFile();});
   document.getElementById('upload-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const file = document.getElementById('upload-file').files[0];
@@ -580,9 +647,10 @@ async function viewPengguna() {
     api('/api/users?' + snapQ()),
     api('/api/backups').catch(() => ({ backups: [], retentionDays: 14, enabled: true })),
   ]);
-  renderShell(`<h2 class="page">Pengguna</h2>
+  renderShell(`
     <p class="lead">Hanya Admin Utama yang bisa membuka menu ini dan membuat atau mengubah akun. Admin biasa, SF, dan Viewer tidak punya akses pembuatan akun.</p>
-    <section class="card"><h2>Buat akun</h2>
+    <div class="tabs" role="group" aria-label="Pengaturan pengguna">${[['accounts','Akun pengguna'],['backups','Backup database'],['security','Keamanan']].map(([id,label])=>`<button class="btn" type="button" data-user-tab="${id}" aria-pressed="${userTab === id}">${label}</button>`).join('')}</div>
+    <section class="card" data-user-section="accounts" ${userTab!=='accounts'?'hidden':''}><h2>Buat akun</h2>
       <form id="user-form">
         <div class="filters">
           <label class="f">Nama<input name="name" required></label>
@@ -601,7 +669,7 @@ async function viewPengguna() {
         ${d.sfList.length ? '' : '<p class="muted">Nama SF muncul setelah file master pertama diupload.</p>'}
       </form>
     </section>
-    <section class="card"><h2>Daftar akun</h2>
+    <section class="card" data-user-section="accounts" ${userTab!=='accounts'?'hidden':''}><h2>Daftar akun</h2>
       ${d.users.map((u) => `<div class="user-row">
         <span><b>${esc(u.name)}</b> <span class="badge">${esc(ROLE_LABEL[u.role])}</span>${u.active ? '' : ' <span class="badge">nonaktif</span>'}<br>
         <span class="muted">@${esc(u.username)}${u.sfName ? ' · ' + esc(u.sfName) : ''}</span></span>
@@ -611,18 +679,23 @@ async function viewPengguna() {
           <button type="button" class="btn danger" data-user-hapus="${u.id}">Hapus</button>
         </span></div>`).join('')}
     </section>
-    <section class="card"><h2>Backup database harian</h2>
+    <section class="card" data-user-section="backups" ${userTab!=='backups'?'hidden':''}><h2>Backup database harian</h2>
       <p class="muted">Otomatis sekali sehari ke data/backup, disimpan ${fmt(b.retentionDays)} hari. File backup berisi seluruh data, simpan di tempat aman.</p>
       <p><button type="button" class="btn primary" id="backup-now">Buat backup sekarang</button></p>
       ${(b.backups || []).map((x) => `<div class="rowline"><span>${esc(x.name)}<br><span class="muted">${fmt(Math.round(x.size / 1024))} KB</span></span>
         <a class="btn" href="${BASE}api/backups/${encodeURIComponent(x.name)}/download">Unduh</a></div>`).join('') || '<p class="empty">Belum ada backup.</p>'}
     </section>
-    <section class="card"><h2>Ganti password saya</h2>
+    <section class="card" data-user-section="security" ${userTab!=='security'?'hidden':''}><h2>Ganti password saya</h2>
       <form id="pass-form"><div class="filters">
         <label class="f">Password lama<input name="oldPassword" type="password" required></label>
         <label class="f">Password baru<input name="newPassword" type="password" required minlength="8"></label>
       </div><button class="btn" type="submit">Ganti password</button></form>
     </section>`);
+  $app.querySelectorAll('[data-user-tab]').forEach(b=>b.addEventListener('click',()=>{
+    userTab=b.dataset.userTab;
+    $app.querySelectorAll('[data-user-tab]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+    $app.querySelectorAll('[data-user-section]').forEach(x=>x.hidden=x.dataset.userSection!==userTab);
+  }));
   const roleSel = document.getElementById('user-role');
   roleSel?.addEventListener('change', () => {
     document.getElementById('user-sf-wrap').hidden = roleSel.value !== 'sf';
