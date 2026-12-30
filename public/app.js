@@ -54,8 +54,10 @@ async function api(path, opts = {}) {
   try {
     res = await fetch(url, {
       method: opts.method || 'GET',
-      headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
-      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      headers: opts.rawBody
+        ? { 'Content-Type': 'application/octet-stream', ...(opts.headers || {}) }
+        : (opts.body ? { 'Content-Type': 'application/json' } : undefined),
+      body: opts.rawBody || (opts.body ? JSON.stringify(opts.body) : undefined),
       signal: controller.signal,
     });
   } catch (e) {
@@ -69,7 +71,16 @@ async function api(path, opts = {}) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data.ok === false) {
     if (data.code === 'session_idle' && state.user) sesiBerakhir(data.error);
-    throw new Error(data.error || 'Permintaan gagal. Coba lagi.');
+    if (data.error) throw new Error(data.error);
+    // Respons bukan JSON biasanya dari proxy/panel, bukan aplikasi:
+    // sebutkan status HTTP-nya supaya penyebabnya bisa ditelusuri,
+    // bukan pesan generik yang tidak memberi petunjuk apa pun.
+    const petunjuk = res.status === 413
+      ? 'File terlalu besar untuk jalur upload server/proxy.'
+      : [502, 503, 504].includes(res.status)
+        ? 'Server STB tidak menjawab, mungkin sedang sibuk membaca file atau aplikasinya restart. Tunggu sebentar lalu coba lagi.'
+        : 'Server menjawab di luar format aplikasi.';
+    throw new Error(`Permintaan gagal (HTTP ${res.status}). ${petunjuk}`);
   }
   return data;
 }
@@ -928,17 +939,25 @@ async function viewUpload() {
     const file = document.getElementById('upload-file').files[0];
     const status = document.getElementById('upload-status');
     if (!file) return;
-    status.textContent = 'Membaca file…';
+    const ukuranMb = (file.size / 1048576).toFixed(1).replace('.', ',');
+    if (file.size > 25 * 1024 * 1024) {
+      state.error = `File terlalu besar (${ukuranMb} MB, batas 25 MB). Periksa file master yang dipilih.`;
+      render();
+      return;
+    }
+    status.textContent = `Mengirim dan membaca file ${ukuranMb} MB… di STB bisa perlu waktu, jangan tutup halaman ini.`;
     try {
-      const buf = await file.arrayBuffer();
-      let binary = '';
-      const bytes = new Uint8Array(buf);
-      for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+      // File dikirim biner langsung, bukan base64 dalam JSON yang
+      // membengkak sepertiga dan memberatkan memori STB.
       state.uploadPreview = await api('/api/upload/preview', {
-        method: 'POST', timeout: 180000, body: { namaFile: file.name, base64: btoa(binary) },
+        method: 'POST', timeout: 300000, rawBody: file,
+        headers: { 'X-Nama-File': encodeURIComponent(file.name) },
       });
       state.error = ''; render();
-    } catch (err) { state.error = err.message; render(); }
+    } catch (err) {
+      state.error = `Upload file ${ukuranMb} MB gagal: ${err.message}`;
+      render();
+    }
   });
   document.getElementById('batal-upload')?.addEventListener('click', () => { state.uploadPreview = null; render(); });
   document.getElementById('save-upload-form')?.addEventListener('submit', async (e) => {

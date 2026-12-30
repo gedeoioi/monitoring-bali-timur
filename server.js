@@ -9,7 +9,7 @@ const express = require('express');
 const XLSX = require('xlsx');
 
 const IS_BUN = typeof Bun !== 'undefined';
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 function openDatabase(file) {
   if (IS_BUN) {
     const { Database } = require('bun:sqlite');
@@ -472,7 +472,21 @@ function snapshotMeta(snap) {
 
 // ---------- Aplikasi & sesi ----------
 const app = express();
+// Upload file master dikirim biner langsung (bukan base64 dalam JSON yang
+// membengkak sepertiga dan menggandakan memori di STB). Jalur JSON lama
+// tetap diterima untuk klien lama. Batas 25 MB jauh di atas file master
+// yang wajar; file lebih besar ditolak dengan pesan jelas, bukan generik.
+app.use('/api/upload/preview', express.raw({ type: 'application/octet-stream', limit: '25mb' }));
 app.use(express.json({ limit: '40mb' }));
+app.use((e, req, res, next) => {
+  if (e && e.type === 'entity.too.large') {
+    return err(res, 413, 'File terlalu besar untuk diupload (batas 25 MB). Periksa file master yang dipilih, lalu coba lagi.');
+  }
+  if (e && e.type === 'entity.parse.failed') {
+    return err(res, 400, 'Permintaan tidak terbaca server. Muat ulang halaman, lalu coba lagi.');
+  }
+  return next(e);
+});
 app.use(express.static(path.join(ROOT, 'public'), {
   setHeaders(res, filePath) {
     if (filePath.endsWith('manifest.webmanifest')) res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
@@ -993,20 +1007,35 @@ function parseMaster(buffer, namaFile) {
   });
   const hilang = wajib.filter((s) => !wb.Sheets[s]);
   if (hilang.length) throw new Error(`Sheet wajib tidak ada: ${hilang.join(', ')}. Pastikan file master format yang sama.`);
-  // Tiap sheet dikonversi sekali saja lalu sheet mentahnya dilepas,
-  // supaya memori parse tidak berlipat di perangkat kecil.
-  const rowsCache = new Map();
-  const rows = (name) => {
-    if (!rowsCache.has(name)) {
-      rowsCache.set(name, XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: null, raw: true }));
-      delete wb.Sheets[name];
-    }
-    return rowsCache.get(name);
-  };
+  // Sheet dense dikonversi di tempat: objek sel diganti nilainya pada
+  // larik baris yang sama, jadi tidak ada salinan kedua seluruh sheet
+  // seperti sheet_to_json. Di STB, DB ST puluhan ribu baris adalah
+  // puncak memori parse; salinan kedua bisa membuat proses dibunuh
+  // atau proxy memutus koneksi. Setelah satu sheet selesai dipakai,
+  // barisnya dilepas lewat lepas() sebelum sheet berikutnya diproses.
   const jumlahBaris = {};
-  for (const name of wajib) {
-    jumlahBaris[name] = rows(name).filter((r) => r.some((c) => c !== null && clean(c) !== '')).length;
-  }
+  const rows = (name) => {
+    const ws = wb.Sheets[name];
+    if (ws && !ws.__nilai) {
+      let terisi = 0;
+      for (let i = 0; i < ws.length; i++) {
+        let r = ws[i];
+        if (!r) { ws[i] = []; continue; }
+        let ada = false;
+        for (let j = 0; j < r.length; j++) {
+          const c = r[j];
+          const v = c ? c.v : null;
+          r[j] = v === undefined ? null : v;
+          if (v !== null && v !== undefined && clean(v) !== '') ada = true;
+        }
+        if (ada) terisi++;
+      }
+      ws.__nilai = true;
+      jumlahBaris[name] = terisi;
+    }
+    return ws;
+  };
+  const lepas = (name) => { delete wb.Sheets[name]; };
   // Outlet PJP dari DB OUTLET (data mulai baris 4).
   const outlets = [];
   const outletById = new Map();
@@ -1024,6 +1053,7 @@ function parseMaster(buffer, namaFile) {
     outlets.push(o);
     outletById.set(id, o);
   }
+  lepas('DB OUTLET');
   if (!outlets.length) throw new Error('Tidak ada outlet PJP terbaca dari sheet DB OUTLET.');
   // ST dari DB ST: qty per outlet + harian + serial berulang.
   const daily = {};
@@ -1065,14 +1095,20 @@ function parseMaster(buffer, namaFile) {
       } else if (produk === 'VOUCHER') o.vf++;
     }
   }
+  lepas('DB ST');
   if (!stMax) throw new Error('Tidak ada tanggal ST terbaca dari sheet DB ST.');
   const periode = stMax.slice(0, 7);
   // Trx Digipos: hanya tanggal update terakhir, seperti rumus file master.
-  const trxRows = rows('DB Trx Digipos').slice(1).filter((r) => tanggalSel(r[1]));
-  const trxMax = trxRows.reduce((a, r) => { const t = tanggalSel(r[1]); return t > a ? t : a; }, '');
+  const trxRows = rows('DB Trx Digipos');
+  let trxMax = '';
+  for (let i = 1; i < trxRows.length; i++) {
+    const t = tanggalSel(trxRows[i][1]);
+    if (t && t > trxMax) trxMax = t;
+  }
   let trxNonFisik = 0;
-  for (const r of trxRows) {
-    if (tanggalSel(r[1]) !== trxMax) continue;
+  for (let i = 1; i < trxRows.length; i++) {
+    const r = trxRows[i];
+    if (!trxMax || tanggalSel(r[1]) !== trxMax) continue;
     if (clean(r[12]).toUpperCase() !== 'FISIK') { trxNonFisik++; continue; }
     const o = outletById.get(clean(r[5]));
     if (!o) continue;
@@ -1080,6 +1116,7 @@ function parseMaster(buffer, namaFile) {
     o.trx_cvm += num(r[15]);
     o.trx_total = o.trx_all + o.trx_cvm;
   }
+  lepas('DB Trx Digipos');
   // Omzet per outlet dari sheet Omzet.
   let omzetTidakTerpetakan = 0;
   for (const r of rows('Omzet').slice(1)) {
@@ -1092,6 +1129,7 @@ function parseMaster(buffer, namaFile) {
     o.omzet_growth = num(r[12]);
     o.omzet_status = Math.min(3, Math.max(0, Math.round(num(r[13]))));
   }
+  lepas('Omzet');
   // Rate + label tanggal dari sheet Manfee.
   const mf = rows('Manfee');
   const sel = (r, c) => (mf[r] ? mf[r][c] : null);
@@ -1107,6 +1145,7 @@ function parseMaster(buffer, namaFile) {
   const rateKosong = Object.values(rates).some((g) => Object.values(g).some((v) => !v));
   const labelOmzet = clean(sel(64, 0));
   let omzetTanggal = tanggalDariLabel(labelOmzet);
+  lepas('Manfee');
   const catatan = [
     'Kolom Cashless DB OUTLET menjumlah SA dua kali, website memakai SA+VF',
   ];
@@ -1136,10 +1175,16 @@ function parseMaster(buffer, namaFile) {
 const pendingUploads = new Map();
 app.post('/api/upload/preview', requireRole('admin'), (req, res) => {
   try {
-    const namaFile = clean(req.body?.namaFile) || 'file-master.xlsx';
+    const biner = Buffer.isBuffer(req.body);
+    let namaHeader = '';
+    try { namaHeader = decodeURIComponent(String(req.headers['x-nama-file'] || '')); } catch (_) { namaHeader = ''; }
+    const namaFile = clean(biner ? namaHeader : req.body?.namaFile) || 'file-master.xlsx';
     if (!/\.xlsx$/i.test(namaFile)) return err(res, 400, 'File harus .xlsx format master monitoring.');
-    const buffer = Buffer.from(String(req.body?.base64 || ''), 'base64');
-    if (!buffer.length) return err(res, 400, 'File kosong atau tidak terbaca.');
+    const buffer = biner ? req.body : Buffer.from(String(req.body?.base64 || ''), 'base64');
+    if (!buffer.length) return err(res, 400, 'File kosong atau tidak terbaca. Pilih file master .xlsx lalu coba lagi.');
+    if (buffer.length > 25 * 1024 * 1024) {
+      return err(res, 413, `File terlalu besar (${(buffer.length / 1048576).toFixed(1)} MB, batas 25 MB). Periksa file master yang dipilih.`);
+    }
     const data = parseMaster(buffer, namaFile);
     // Rate/threshold hasil edit Admin dipertahankan saat snapshot diganti:
     // pengaturan dari snapshot aktif dibawa ke data baru sejak pratinjau,
